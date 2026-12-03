@@ -1,6 +1,6 @@
 # GoobMusic
 
-A music library and player for a Subsonic/Navidrome server, with Spotify hand-over, on macOS, Windows and Linux; plus the lyrics and now-playing plugin for GoobBar.
+A music library and player for a Subsonic/Navidrome server, on macOS, Windows and Linux; plus the lyrics and now-playing plugin for GoobBar. It is its own player: **no Spotify**, and no following of other apps' playback.
 
 **Status: not started.** Today this is the window half of LyricsBar.
 
@@ -11,8 +11,8 @@ In `the legacy LyricsBar checkout/Sources` (documented in that repo's `AGENTS.md
 - `Library.swift` (about 1,200 lines): the library window: playlists, albums, artists, liked songs, search.
 - `Subsonic.swift`: the server API. `Offline.swift`: downloads and the on-disk copy of library lists (about 900 songs downloaded on the user's Mac, in `the legacy LyricsBar data folder/songs`).
 - The built-in player (`StreamPlayer` in `main.swift`): two players for crossfade, queue, shuffle, speed, AirPlay (`AirPlay.swift`), scrobbling (`Scrobble.swift`), Discord presence (`Discord.swift`).
-- `SpotifyQueue.swift` and `scripts/library.py`: Spotify login, Connect transfer, starting a queue on another device.
-- `scripts/lyricsd.py`: finds lyrics (with word timings) and follows whichever player is running.
+- `SpotifyQueue.swift` and `scripts/library.py`: Spotify login, Connect transfer, starting a queue on another device. **Not carried over**: GoobMusic has no Spotify. (LyricsBar needed it, and a set of compatibility settings, because it was a display for other players.)
+- `scripts/lyricsd.py`: finds lyrics (with word timings) and follows whichever player is running. GoobMusic needs the lyric finding and its own player's clock, not the following of other apps.
 - `PhoneHandoff.swift`: hand-over with the phone through GoobLink (queue both ways, offline lookup, the player reporting itself).
 
 ## What GoobMusic becomes
@@ -55,7 +55,6 @@ The user asked how realistic an Android GoobMusic would be, for better integrati
 ## Open questions
 
 - **Playback engine off the Mac:** the web view's audio element (simple, limited formats and no gapless), libmpv or GStreamer driven from Go (every format, gapless, more to package), or keep AVFoundation on the Mac and something else elsewhere (two engines to maintain)?
-- **Spotify:** stays in scope (login, Connect, queue hand-over), or does GoobMusic become Subsonic-only?
 - **Where lyrics live:** `lyricsd.py` is Python today. Rewrite in Go inside the core, or keep it as a helper?
 - **The user's data:** downloads and settings are under `the legacy LyricsBar data folder/`. Migrate, or read in place?
 - **Which features** from the list above, and in what order.
