@@ -1,6 +1,6 @@
 # GoobMusic
 
-A music library and player for a Subsonic/Navidrome server, on macOS, Windows and Linux; plus the lyrics and now-playing plugin for GoobBar. It is its own player: **no Spotify**, and no following of other apps' playback.
+A music library and player for a Subsonic/Navidrome server, on macOS, Windows and Linux. It appears on the Touch Bar and the phone by being a **media source** for GoobBar and GoobLink. It is its own player: **no Spotify**, and no following of other apps' playback.
 
 **Status: not started.** Today this is the window half of LyricsBar.
 
@@ -19,7 +19,7 @@ In `the legacy LyricsBar checkout/Sources` (documented in that repo's `AGENTS.md
 
 - **The app:** library, queue, player and downloads on the shared UI (GoobKit), the same on all three systems.
 - **A core without UI:** server client, download manager, queue and playback, usable by the app and by the lyrics plugin.
-- **The GoobBar plugin:** lyrics and now playing, taken from LyricsBar unchanged in behaviour.
+- **A media source** (see the root README): GoobMusic tells the ecosystem what it is playing, its position, queue and lyrics, and takes commands. GoobBar's media plugin shows it on the Touch Bar and GoobLink shows it on the phone and hands music over, with no bar code in GoobMusic itself.
 - **GoobLink hand-over** kept: continuing music on the phone and back, the queue snapshot for when one device is left behind.
 
 ## What "fleshed out" could mean (for the user to pick from)
