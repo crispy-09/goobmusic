@@ -17,11 +17,13 @@ import (
 //
 // While levels are on, mpv's audio filter chain holds one lavfi graph (label @goobviz): `asplit` hands the audio on
 // untouched (the same frames, no conversion) and a side branch, which has its own `aresample` so it can't change
-// the main branch's format, mixes down to mono float, cuts the audio into frames of 1024 samples, runs one
-// band-pass biquad per band, measures each band's RMS level with `astats`, and prints it with the frame's
-// timestamp through `ametadata` (direct, unbuffered) into a pipe that this process reads. The branch runs ahead of
-// what is heard by mpv's output buffer, so frames are kept by timestamp and picked by the position the clock says
-// is being heard (Levels). Without levels the filter isn't in the chain at all: no cost.
+// the main branch's format, mixes down to mono float and splits into two groups of bands: the low bands (up to
+// about 3.4 kHz) at 11,025 Hz and the high ones at the file's rate (44.1 or 48 kHz), so most of the work is done on
+// a quarter of the samples. Each group cuts its audio into frames of about 33 ms, runs one band-pass biquad per
+// band, measures each band's RMS level with `astats`, and prints them with the frame's timestamp through
+// `ametadata` (direct, unbuffered) into a pipe of its own that this process reads. The branch runs ahead of what is
+// heard by mpv's output buffer, so frames are kept by timestamp and picked by the position the clock says is being
+// heard (Levels). Without levels the filter isn't in the chain at all: no cost.
 
 // LevelBands is the number of bands, and LevelFreqs their centre frequencies (Hz), log-spaced from low to high.
 const LevelBands = 24
@@ -35,52 +37,97 @@ var LevelFreqs = func() []float64 {
 	return f
 }()
 
-// The scale: a band's RMS level in dBFS from levelFloor (0) to levelCeil (1).
+// The scale: a band's RMS level in dBFS, tilted by levelTilt dB per octave around 1 kHz (music has much more
+// energy low than high; without the tilt the top bands of a bar barely move), from levelFloor (0) to levelCeil (1).
+const levelTilt = 3.0
+
+var levelOffset = func() []float64 {
+	o := make([]float64, LevelBands)
+	for i, f := range LevelFreqs {
+		o[i] = levelTilt * math.Log2(f/1000)
+	}
+	return o
+}()
+
 const (
 	levelFloor = -66.0
 	levelCeil  = -12.0
-	frameLen   = 1024 // samples per analysed frame (23 ms at 44.1 kHz, 21 ms at 48 kHz)
+	frameSecs  = 1.0 / 30 // an analysed frame
+	bandWidth  = 0.5      // octaves (the bands are 0.38 octaves apart, so neighbours overlap a little)
 )
 
-// levelGraph is the lavfi graph for writing to file descriptor fd.
-func levelGraph(fd uintptr) string {
+// levelGroup is a set of neighbouring bands analysed at one sample rate.
+type levelGroup struct {
+	rates string // aformat's sample_rates
+	rate  int    // the rate frames are sized for
+	first int    // its bands: first … first+count−1
+	count int
+}
+
+// The low group's rate is a quarter of 44.1 kHz; a band belongs to it while its upper edge stays below 90 % of
+// that rate's Nyquist frequency.
+var levelGroups = func() []levelGroup {
+	const lowRate = 11025
+	n := 0
+	for n < LevelBands && LevelFreqs[n]*math.Pow(2, bandWidth/2) < 0.9*lowRate/2 {
+		n++
+	}
+	return []levelGroup{{rates: "11025", rate: lowRate, first: 0, count: n},
+		{rates: "44100|48000", rate: 44100, first: n, count: LevelBands - n}}
+}()
+
+// levelGraph is the lavfi graph, group g printing to file descriptor fds[g].
+func levelGraph(fds []uintptr) string {
 	var b strings.Builder
-	b.WriteString("asplit=2[o][b];[b]aresample,aformat=sample_fmts=flt:channel_layouts=mono:sample_rates=44100|48000,")
-	fmt.Fprintf(&b, "asetnsamples=n=%d:p=0,asplit=%d", frameLen, LevelBands)
-	for i := 0; i < LevelBands; i++ {
-		fmt.Fprintf(&b, "[x%d]", i)
+	fmt.Fprintf(&b, "asplit=2[o][b];[b]aresample,aformat=sample_fmts=flt:channel_layouts=mono,asplit=%d", len(levelGroups))
+	for g := range levelGroups {
+		fmt.Fprintf(&b, "[g%d]", g)
 	}
-	// each band about half an octave wide (the bands are 0.38 octaves apart, so neighbours overlap a little)
-	for i, f := range LevelFreqs {
-		fmt.Fprintf(&b, ";[x%d]bandpass=f=%.1f:width_type=o:w=0.5[y%d]", i, f, i)
+	for g, gr := range levelGroups {
+		fmt.Fprintf(&b, ";[g%d]aresample,aformat=sample_fmts=flt:channel_layouts=mono:sample_rates=%s,", g, gr.rates)
+		fmt.Fprintf(&b, "asetnsamples=n=%d:p=0,asplit=%d", int(math.Round(float64(gr.rate)*frameSecs)), gr.count)
+		for i := gr.first; i < gr.first+gr.count; i++ {
+			fmt.Fprintf(&b, "[x%d]", i)
+		}
+		for i := gr.first; i < gr.first+gr.count; i++ {
+			fmt.Fprintf(&b, ";[x%d]bandpass=f=%.1f:width_type=o:w=%.2f[y%d]", i, LevelFreqs[i], bandWidth, i)
+		}
+		b.WriteString(";")
+		for i := gr.first; i < gr.first+gr.count; i++ {
+			fmt.Fprintf(&b, "[y%d]", i)
+		}
+		// length=0: no noise-floor window, which astats otherwise keeps for every sample
+		fmt.Fprintf(&b, "amerge=inputs=%d,astats=metadata=1:reset=1:length=0:measure_perchannel=RMS_level:measure_overall=none,", gr.count)
+		fmt.Fprintf(&b, "ametadata=mode=print:direct=1:file='pipe\\:%d',anullsink", fds[g])
 	}
-	b.WriteString(";")
-	for i := 0; i < LevelBands; i++ {
-		fmt.Fprintf(&b, "[y%d]", i)
-	}
-	fmt.Fprintf(&b, "amerge=inputs=%d,astats=metadata=1:reset=1:measure_perchannel=RMS_level:measure_overall=none,", LevelBands)
-	fmt.Fprintf(&b, "ametadata=mode=print:direct=1:file='pipe\\:%d',anullsink;[o]anull", fd)
+	b.WriteString(";[o]anull")
 	return b.String()
 }
 
-// levelFrame is one analysed frame: its timestamp (the file's position, seconds) and band levels (0–1).
+// levelFrame is one analysed frame of a group: its timestamp (the file's position, seconds) and its bands' levels
+// (0–1).
 type levelFrame struct {
 	pts   float64
 	seg   uint64 // frames of one run of the graph (a seek or a new file starts another)
-	bands [LevelBands]float64
+	bands []float64
 }
 
-type levels struct {
-	setMu  sync.Mutex // SetLevels one at a time; never held by the reader
-	mu     sync.Mutex // the fields below; held only briefly (the reader must keep draining the pipe, or mpv's audio stalls)
-	on     bool
-	r, w   *os.File
+// groupFrames is what one group's reader keeps.
+type groupFrames struct {
 	frames []levelFrame // in arrival order, the last few seconds
 	seg    uint64
 	lastPt float64
 }
 
-// LevelsSupported: the graph writes to a pipe by its file descriptor (ffmpeg's `pipe:N`), which Windows doesn't
+type levels struct {
+	setMu  sync.Mutex // SetLevels one at a time; never held by the readers
+	mu     sync.Mutex // the fields below; held only briefly (the readers must keep draining the pipes, or mpv's audio stalls)
+	on     bool
+	w      []*os.File // write ends, one per group (kept open for the player's life)
+	groups []groupFrames
+}
+
+// LevelsSupported: the graph writes to pipes by their file descriptors (ffmpeg's `pipe:N`), which Windows doesn't
 // have in this form.
 const LevelsSupported = runtime.GOOS != "windows"
 
@@ -97,35 +144,44 @@ func (p *Player) SetLevels(on bool) error {
 	lv.setMu.Lock()
 	defer lv.setMu.Unlock()
 	lv.mu.Lock()
-	was, w := lv.on, lv.w
+	was, ws := lv.on, lv.w
 	lv.mu.Unlock()
 	if on == was {
 		return nil
 	}
 	if !on {
 		lv.mu.Lock()
-		lv.on, lv.frames = false, nil
+		lv.on, lv.groups = false, nil
 		lv.mu.Unlock()
 		return p.m.command("af", "remove", "@goobviz")
 	}
-	if w == nil {
-		r, nw, err := os.Pipe()
-		if err != nil {
-			return err
+	if ws == nil {
+		for g := range levelGroups {
+			r, w, err := os.Pipe()
+			if err != nil {
+				for _, w := range ws {
+					w.Close()
+				}
+				return err
+			}
+			ws = append(ws, w)
+			go p.readLevels(g, r)
 		}
-		w = nw
 		lv.mu.Lock()
-		lv.r, lv.w = r, nw
+		lv.w = ws
 		lv.mu.Unlock()
-		go p.readLevels(r)
+	}
+	fds := make([]uintptr, len(ws))
+	for i, w := range ws {
+		fds[i] = w.Fd()
 	}
 	lv.mu.Lock()
-	lv.on = true // before the filter, so its first frames are kept
+	lv.on, lv.groups = true, make([]groupFrames, len(levelGroups)) // before the filter, so its first frames are kept
 	lv.mu.Unlock()
-	g := levelGraph(w.Fd())
+	g := levelGraph(fds)
 	if err := p.m.command("af", "add", fmt.Sprintf("@goobviz:lavfi=graph=%%%d%%%s", len(g), g)); err != nil {
 		lv.mu.Lock()
-		lv.on = false
+		lv.on, lv.groups = false, nil
 		lv.mu.Unlock()
 		return err
 	}
@@ -139,32 +195,35 @@ func (p *Player) LevelsOn() bool {
 	return p.lv.on
 }
 
-// readLevels parses ametadata's print-out: "frame:N pts:P pts_time:T" and then "lavfi.astats.K.RMS_level=V" for
-// each band K (1-based).
-func (p *Player) readLevels(r io.ReadCloser) {
+// readLevels parses ametadata's print-out for group g: "frame:N pts:P pts_time:T" and then
+// "lavfi.astats.K.RMS_level=V" for each of the group's bands K (1-based within the group).
+func (p *Player) readLevels(g int, r io.ReadCloser) {
 	defer r.Close()
+	gr := levelGroups[g]
 	sc := bufio.NewScanner(r)
 	var cur *levelFrame
+	restart := false // frame 0: the graph was made again
 	flush := func() {
 		if cur == nil {
 			return
 		}
 		lv := &p.lv
 		lv.mu.Lock()
-		if lv.on {
-			// a new run of the graph: its frame numbers start again, or the time jumps back
-			if cur.pts < lv.lastPt-0.05 || cur.pts > lv.lastPt+1 {
-				lv.seg++
+		if lv.on && g < len(lv.groups) {
+			gf := &lv.groups[g]
+			// a new run of the graph: its frame numbers start again, or the time jumps
+			if restart || cur.pts < gf.lastPt-0.05 || cur.pts > gf.lastPt+1 {
+				gf.seg++
 			}
-			lv.lastPt = cur.pts
-			cur.seg = lv.seg
-			lv.frames = append(lv.frames, *cur)
-			if n := len(lv.frames); n > 400 { // about 9 s
-				lv.frames = append(lv.frames[:0], lv.frames[n-300:]...)
+			gf.lastPt = cur.pts
+			cur.seg = gf.seg
+			gf.frames = append(gf.frames, *cur)
+			if n := len(gf.frames); n > 300 { // about 10 s
+				gf.frames = append(gf.frames[:0], gf.frames[n-200:]...)
 			}
 		}
 		lv.mu.Unlock()
-		cur = nil
+		cur, restart = nil, false
 	}
 	for sc.Scan() {
 		line := sc.Text()
@@ -178,12 +237,8 @@ func (p *Player) readLevels(r io.ReadCloser) {
 			if err != nil {
 				continue
 			}
-			cur = &levelFrame{pts: t}
-			if strings.HasPrefix(line, "frame:0 ") {
-				p.lv.mu.Lock()
-				p.lv.lastPt = math.Inf(-1) // the graph started again
-				p.lv.mu.Unlock()
-			}
+			cur = &levelFrame{pts: t, bands: make([]float64, gr.count)}
+			restart = strings.HasPrefix(line, "frame:0 ")
 			continue
 		}
 		if cur == nil || !strings.HasPrefix(line, "lavfi.astats.") {
@@ -196,51 +251,66 @@ func (p *Player) readLevels(r io.ReadCloser) {
 			continue
 		}
 		k, err := strconv.Atoi(rest[:dot])
-		if err != nil || k < 1 || k > LevelBands {
+		if err != nil || k < 1 || k > gr.count {
 			continue
 		}
 		db, err := strconv.ParseFloat(rest[eq+1:], 64)
 		if err != nil || math.IsNaN(db) {
 			db = math.Inf(-1)
 		}
-		cur.bands[k-1] = math.Max(0, math.Min(1, (db-levelFloor)/(levelCeil-levelFloor)))
+		band := gr.first + k - 1
+		cur.bands[k-1] = math.Max(0, math.Min(1, (db+levelOffset[band]-levelFloor)/(levelCeil-levelFloor)))
 	}
 	flush()
 }
 
-// Levels are the band levels of what is heard at position pos (seconds into the playing entry), and the timestamp
-// of the frame they come from. The frame is taken from the newest run of the graph that has reached pos (after a
-// seek or at a gapless join, older frames with the same times may still be kept), within 0.1 s; ok is false when
-// none is near (just after a seek or a start, before the branch has caught up).
+// Levels are the band levels of what is heard at position pos (seconds into the playing entry), and the earliest
+// timestamp of the frames they come from. In each group the frame is taken from the newest run of the graph that
+// has reached pos (after a seek or at a gapless join, older frames with the same times may still be kept), within
+// 0.1 s; ok is false when a group has none near (just after a seek or a start, before the branch has caught up).
 func (p *Player) Levels(pos float64) (bands []float64, pts float64, ok bool) {
 	lv := &p.lv
 	lv.mu.Lock()
 	defer lv.mu.Unlock()
-	if !lv.on {
+	if !lv.on || len(lv.groups) != len(levelGroups) {
 		return nil, 0, false
 	}
-	// runs from the newest back; in each, the latest frame that has started by pos
-	for i := len(lv.frames) - 1; i >= 0; {
-		seg, best := lv.frames[i].seg, -1
-		for ; i >= 0 && lv.frames[i].seg == seg; i-- {
-			if f := lv.frames[i]; f.pts <= pos+0.002 && (best < 0 || f.pts > lv.frames[best].pts) {
+	bands = make([]float64, LevelBands)
+	pts = math.Inf(1)
+	for g, gr := range levelGroups {
+		f, found := lv.groups[g].at(pos)
+		if !found {
+			return nil, 0, false
+		}
+		copy(bands[gr.first:], f.bands)
+		pts = math.Min(pts, f.pts)
+	}
+	return bands, pts, true
+}
+
+// at is the frame for position pos: runs from the newest back; in each, the latest frame that has started by pos.
+func (gf *groupFrames) at(pos float64) (levelFrame, bool) {
+	fr := gf.frames
+	for i := len(fr) - 1; i >= 0; {
+		seg, best := fr[i].seg, -1
+		for ; i >= 0 && fr[i].seg == seg; i-- {
+			if fr[i].pts <= pos+0.002 && (best < 0 || fr[i].pts > fr[best].pts) {
 				best = i
 			}
 		}
-		if best >= 0 && pos-lv.frames[best].pts < 0.1 {
-			f := lv.frames[best]
-			return append([]float64(nil), f.bands[:]...), f.pts, true
+		if best >= 0 && pos-fr[best].pts < 0.1 {
+			return fr[best], true
 		}
 	}
-	return nil, 0, false
+	return levelFrame{}, false
 }
 
-// closeLevels releases the pipe (after mpv is gone).
+// closeLevels releases the pipes (after mpv is gone); their readers then end.
 func (p *Player) closeLevels() {
 	p.lv.mu.Lock()
 	defer p.lv.mu.Unlock()
-	if p.lv.w != nil {
-		p.lv.w.Close()
-		p.lv.w = nil
+	for _, w := range p.lv.w {
+		w.Close()
 	}
+	p.lv.w = nil
 }

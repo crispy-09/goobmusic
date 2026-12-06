@@ -5,6 +5,7 @@ import (
 	"math"
 	"os"
 	"path/filepath"
+	"syscall"
 	"testing"
 	"time"
 )
@@ -30,7 +31,7 @@ func writeSweep(t *testing.T, path string, f0, f1, secs float64) {
 	for i := 0; i < n; i++ {
 		tt := float64(i) / rate
 		ph := 2 * math.Pi * f0 * secs / k * (math.Exp(k*tt/secs) - 1)
-		v := uint16(int16(0.5 * 32767 * math.Sin(ph)))
+		v := uint16(int16(0.05 * 32767 * math.Sin(ph))) // quiet enough that no band reaches the top of the scale
 		binary.LittleEndian.PutUint16(data[44+i*4:], v)
 		binary.LittleEndian.PutUint16(data[46+i*4:], v)
 	}
@@ -140,4 +141,39 @@ func TestLevelsSweep(t *testing.T) {
 	if misses > 5 {
 		t.Errorf("%d readings found no frame", misses)
 	}
+}
+
+// TestLevelsCPU (GOOBMUSIC_MEASURE=1) plays 12 s of a 44.1 kHz file with mpv's null output with the analysis off,
+// then 12 s with it on, and reports the process's CPU time for each.
+func TestLevelsCPU(t *testing.T) {
+	if os.Getenv("GOOBMUSIC_MEASURE") == "" || !LevelsSupported {
+		t.Skip("a measurement: GOOBMUSIC_MEASURE=1")
+	}
+	dir := t.TempDir()
+	f := filepath.Join(dir, "sweep.wav")
+	writeSweep(t, f, 40, 16000, 30)
+	r := newRecorder()
+	p, err := New(Options{AudioOutput: "null", Gapless: true}, r.on)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer p.Close()
+	p.Load(Entry{UID: 1, URL: f}, nil, 0, false)
+	r.wait(t, Opened, 1, 5*time.Second)
+	time.Sleep(time.Second)
+	cpu := func() time.Duration {
+		var ru syscall.Rusage
+		syscall.Getrusage(syscall.RUSAGE_SELF, &ru)
+		return time.Duration(ru.Utime.Nano() + ru.Stime.Nano())
+	}
+	measure := func() float64 {
+		c0, w0 := cpu(), time.Now()
+		time.Sleep(12 * time.Second)
+		return float64(cpu()-c0) / float64(time.Since(w0)) * 100
+	}
+	off := measure()
+	p.SetLevels(true)
+	time.Sleep(500 * time.Millisecond)
+	on := measure()
+	t.Logf("CPU while playing (%% of one core): analysis off %.2f %%, on %.2f %%", off, on)
 }

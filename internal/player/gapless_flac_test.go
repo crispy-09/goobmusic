@@ -94,7 +94,10 @@ func gaplessRun(t *testing.T, levels string, urlFor func(cl *subsonic.Client, mo
 	r.wait(t, Idle, 0, 15*time.Second)
 	if levels == "on" && LevelsSupported {
 		p.lv.mu.Lock()
-		n := len(p.lv.frames)
+		n := 0
+		for _, g := range p.lv.groups {
+			n += len(g.frames)
+		}
 		p.lv.mu.Unlock()
 		t.Logf("levels: %d analysed frames kept", n)
 		if n == 0 {
