@@ -15,6 +15,19 @@ export const defaults = {
   lyrics: true, // show lyrics in Now Playing
   lyricsFollow: true, // keep the line being sung in view
   lyricsWords: true, // fill in each word as it is sung (when the lyrics have word timings)
+  // the window
+  panel: '', // the right panel beside the content: '' (closed) | 'queue' | 'lyrics'
+  lastRoute: null, // the page shown when the window was last used (see lib/nav.svelte.js), reopened at start
+  artworkColors: 'headers', // 'headers': Now Playing and page headers take colour from the artwork; 'app': the whole app's accent follows the song; 'off'
+  // Home: its sections in order, each on or off (Edit Home, or Settings > Home)
+  home: [
+    { id: 'playlists', on: true }, // quick tiles for the user's playlists
+    { id: 'liked', on: true }, // liked songs and albums
+    { id: 'newest', on: true }, // recently added albums
+    { id: 'recent', on: false }, // recently played albums
+    { id: 'frequent', on: false }, // most played albums
+    { id: 'random', on: false }, // random picks, with a reshuffle button
+  ],
 }
 
 export const settings = $state({ ...defaults })

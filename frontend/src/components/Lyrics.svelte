@@ -5,14 +5,18 @@
   (one Tab stop, arrow keys move between lines). Unsynced lyrics are shown as text. Scrolling by hand, or moving
   through the lines with the keys, pauses the following for a few seconds.
   Settings: "lyricsFollow" (keep the line in view), "lyricsWords" (fill in the words).
+  Used in the right panel (size "md") and in Now Playing (size "lg"). The clock ticks faster only while synced
+  lyrics are shown here: 30 times a second while words are being lit, else ten.
 -->
 <script>
   import { tick, untrack } from 'svelte'
   import { listNav } from '@goobkit/ui'
   import MicVocal from '@lucide/svelte/icons/mic-vocal'
   import Empty from './Empty.svelte'
-  import { music, clock, player } from '../lib/music.svelte.js'
+  import { music, clock, player, wantClock } from '../lib/music.svelte.js'
   import { settings } from '../lib/settings.svelte.js'
+
+  let { size = 'md' } = $props()
 
   // Only the song (its queue uid) is read from the playback state, so play, pause, seek and buffering changes
   // don't count as a new song.
@@ -25,6 +29,8 @@
   const lyrics = $derived(ours ? view.lyrics : null)
   const lines = $derived(lyrics?.lines ?? [])
   const synced = $derived(!!lyrics?.synced && lines.length > 0)
+  const hasWords = $derived(synced && settings.lyricsWords && lines.some((l) => l.words?.length))
+  $effect(() => { if (synced) return wantClock(hasWords ? 30 : 10) })
 
   // The last line that has started (-1 before the first): where the view follows to.
   const at = $derived.by(() => {
@@ -103,7 +109,7 @@
   <Empty icon={MicVocal} text="No lyrics for this song." />
 {:else}
   <!-- svelte-ignore a11y_no_static_element_interactions (scrolling by hand only pauses the following) -->
-  <div class="lyrics gk-scroll" class:synced bind:this={scroller} onwheel={hold} ontouchmove={hold}>
+  <div class="lyrics gk-scroll {size}" class:synced bind:this={scroller} onwheel={hold} ontouchmove={hold}>
     {#if synced}
       <div class="lines" role="listbox" aria-label="Lyrics" use:listNav={{ select: false }}>
         {#each lines as line, i}
@@ -138,6 +144,11 @@
 
 <style>
   .lyrics { position: relative; height: 100%; padding: 30% var(--space-4) 50%; scrollbar-width: none; }
+  /* Synced lines fade out at the edges. */
+  .lyrics.synced {
+    mask-image: linear-gradient(transparent, #000 10%, #000 85%, transparent);
+    -webkit-mask-image: linear-gradient(transparent, #000 10%, #000 85%, transparent);
+  }
   .lyrics::-webkit-scrollbar { display: none; }
   .lines { display: flex; flex-direction: column; gap: var(--space-2); outline: none; }
   /* Lines not being sung use --text-2 (at least 4.5:1 on the window in both themes), so they stay readable; the
@@ -150,6 +161,8 @@
   }
   .line:hover { background: var(--hover); }
   .line.now { color: var(--text); }
+  .md .line { font-size: var(--text-lg); padding: var(--space-3); line-height: var(--leading-tight); }
+  .lg .line { font-size: 26px; }
   .word {
     color: transparent; -webkit-background-clip: text; background-clip: text;
     background-image: linear-gradient(90deg, var(--text) var(--p), var(--text-2) var(--p));

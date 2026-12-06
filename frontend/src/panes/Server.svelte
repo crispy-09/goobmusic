@@ -5,7 +5,7 @@
   import LogOut from '@lucide/svelte/icons/log-out'
   import LogIn from '@lucide/svelte/icons/log-in'
   import { music } from '../lib/music.svelte.js'
-  import { go } from '../lib/nav.svelte.js'
+  import { nav } from '../lib/nav.svelte.js'
   import { errorText, insecureText } from '../lib/util.js'
 
   let busy = $state(false)
@@ -38,7 +38,7 @@
   {:else}
     <SettingsGroup title="Account" footer="GoobMusic plays your Navidrome or Subsonic library.">
       <SettingsRow title="Not signed in">
-        <Button size="sm" variant="primary" icon={LogIn} onclick={() => go('albums')}>Sign in…</Button>
+        <Button size="sm" variant="primary" icon={LogIn} onclick={() => (nav.overlay = null)}>Sign in…</Button>
       </SettingsRow>
     </SettingsGroup>
   {/if}

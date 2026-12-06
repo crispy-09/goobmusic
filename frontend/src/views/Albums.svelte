@@ -1,14 +1,17 @@
-<!-- Every album as a grid of covers, sorted by the picker. -->
+<!-- Every album as a grid of covers, sorted by the picker (the sort is kept for the session). -->
 <script>
   import { Picker, Notice } from '@goobkit/ui'
   import { Music } from '../../bindings/goobmusic/index.js'
   import Disc3 from '@lucide/svelte/icons/disc-3'
   import PaneHeader from '../components/PaneHeader.svelte'
   import AlbumGrid from '../components/AlbumGrid.svelte'
+  import Skeleton from '../components/Skeleton.svelte'
   import Empty from '../components/Empty.svelte'
-  import { cached } from '../lib/library.svelte.js'
-  import { nav } from '../lib/nav.svelte.js'
-  import { errorText } from '../lib/util.js'
+  import { cached, libraryState } from '../lib/library.svelte.js'
+  import { keepScroll } from '../lib/scroll.js'
+  import { errorText, plural } from '../lib/util.js'
+
+  let { route } = $props()
 
   const sorts = [
     { value: 'alphabeticalByName', label: 'Name' },
@@ -21,28 +24,34 @@
   let albums = $state(null)
   let error = $state('')
   let scroller = $state()
+  let first = true
 
   $effect(() => {
-    const kind = nav.albumSort
+    const kind = libraryState.albumSort
     error = ''
     // Recently played and most played change as you listen: fetch those every time.
     const p = kind === 'recent' || kind === 'frequent' ? Music.Albums(kind) : cached('albums:' + kind, () => Music.Albums(kind))
-    p.then((v) => { if (kind === nav.albumSort) { albums = v ?? []; scroller?.scrollTo(0, 0) } })
-      .catch((e) => { if (kind === nav.albumSort) error = errorText(e, "Couldn't load the albums.") })
+    p.then((v) => {
+      if (kind !== libraryState.albumSort) return
+      albums = v ?? []
+      // A new sort starts at the top; the first load keeps the scroll the history entry had.
+      if (!first) scroller?.scrollTo(0, 0)
+      first = false
+    }).catch((e) => { if (kind === libraryState.albumSort) error = errorText(e, "Couldn't load the albums.") })
   })
 </script>
 
-<div class="page">
-  <PaneHeader title="Albums">
+<div class="view gk-scroll" bind:this={scroller} use:keepScroll={route}>
+  <PaneHeader title="Albums" note={albums?.length ? plural(albums.length, 'album') : ''}>
     {#snippet actions()}
-      <Picker label="Sort by" options={sorts} bind:value={nav.albumSort} />
+      <Picker label="Sort by" options={sorts} bind:value={libraryState.albumSort} />
     {/snippet}
   </PaneHeader>
-  <div class="scroll gk-scroll" bind:this={scroller}>
+  <div class="body">
     {#if error}
       <Notice tone="error">{error}</Notice>
     {:else if !albums}
-      <Empty text="Loading…" delay={400} />
+      <Skeleton kind="grid" count={12} />
     {:else if albums.length}
       <AlbumGrid {albums} />
     {:else}
@@ -52,6 +61,6 @@
 </div>
 
 <style>
-  .page { height: 100%; display: flex; flex-direction: column; }
-  .scroll { flex: 1; min-height: 0; padding: var(--space-2) var(--space-7) var(--space-7); display: flex; flex-direction: column; }
+  .view { height: 100%; container-type: inline-size; }
+  .body { padding: var(--space-2) var(--content-pad, var(--space-7)) var(--space-8); }
 </style>

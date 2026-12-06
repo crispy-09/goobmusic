@@ -20,6 +20,47 @@ export function forget(prefix) {
   for (const k of [...cache.keys()]) if (k.startsWith(prefix)) cache.delete(k)
 }
 
+// playlistsRev: bumped whenever the user's playlists change here (created, songs added), so the sidebar and pages
+// fetch again. albumSort: the Albums view's sort, kept for the session.
+export const libraryState = $state({ playlistsRev: 0, albumSort: 'alphabeticalByName' })
+
+export function playlistsChanged() {
+  forget('playlist')
+  libraryState.playlistsRev++
+}
+
+/** The user's playlists (kept until they change here). */
+export const playlists = () => cached('playlists', () => Music.Playlists().then((v) => v ?? []))
+
+/** An album's songs (albums don't change, so they are kept). */
+export const albumSongs = (id) => cached('album:' + id, () => Music.Album(id)).then((v) => v?.songs ?? [])
+
+/** Adds songs to a playlist, says so, and lets the playlist's pages fetch again. */
+export async function addToPlaylist(pl, songs) {
+  try {
+    await Music.AddToPlaylist(pl.id, songs.map((s) => s.id))
+    playlistsChanged()
+    toast(`Added to ${pl.name || 'the playlist'}`, { tone: 'success' })
+    return true
+  } catch (e) {
+    toast(errorText(e, "Couldn't add to that playlist."), { tone: 'error' })
+    return false
+  }
+}
+
+/** Makes a playlist (with songs, or empty) and returns it, or null when the server said no. */
+export async function createPlaylist(name, songs = []) {
+  try {
+    const pl = await Music.CreatePlaylist(name, songs.map((s) => s.id))
+    playlistsChanged()
+    toast(songs.length ? `Added to ${name}` : `Made ${name}`, { tone: 'success' })
+    return pl
+  } catch (e) {
+    toast(errorText(e, "Couldn't make the playlist."), { tone: 'error' })
+    return null
+  }
+}
+
 // Likes changed in this session, by song id (the fetched lists keep their old `starred`).
 export const likes = $state({})
 

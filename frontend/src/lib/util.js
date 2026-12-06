@@ -12,7 +12,7 @@ export function longDuration(seconds) {
   return m % 60 ? `${h} hr ${m % 60} min` : `${h} hr`
 }
 
-export const plural = (n, one, many = one + 's') => `${n} ${n === 1 ? one : many}`
+export const plural = (n, one, many = one + 's') => `${Number(n).toLocaleString()} ${n === 1 ? one : many}`
 
 /**
  * A short sentence for an error from Go. Wrapped details (after the first colon) and anything with an address in

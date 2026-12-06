@@ -1,8 +1,9 @@
 <!--
-  The bar along the bottom of the main window: what is playing, the transport buttons with shuffle and repeat, the
-  seek bar with times, and the volume (the "volume" setting, which the player follows). When playback stopped
-  because of a problem, the problem takes the artist's line; Play tries again. A song of unknown length shows
-  "--:--" and can't be seeked.
+  The bar along the bottom of the main window, where playing lives. Left: the cover (opens Now Playing), the title
+  (opens the album), the artist (opens the artist) and Like. Middle: the transport buttons with shuffle and repeat,
+  and the seek bar with times. Right: the lyrics and queue panel toggles and the volume (the "volume" setting,
+  which the player follows). When playback stopped because of a problem, the problem is said in full in place of
+  the seek bar (up to two lines); Play tries again. A song of unknown length shows "--:--" and can't be seeked.
   Built from GoobKit's IconButton, Slider and tooltip: GoobKit's Transport has no horizontal bar layout, shuffle,
   repeat or volume yet (docs/feedback.md says what it would need to replace this).
 -->
@@ -18,11 +19,14 @@
   import Volume2 from '@lucide/svelte/icons/volume-2'
   import Volume1 from '@lucide/svelte/icons/volume-1'
   import VolumeX from '@lucide/svelte/icons/volume-x'
+  import MicVocal from '@lucide/svelte/icons/mic-vocal'
+  import ListMusic from '@lucide/svelte/icons/list-music'
+  import CircleAlert from '@lucide/svelte/icons/circle-alert'
   import Cover from './Cover.svelte'
-  import { music, clock, player } from '../lib/music.svelte.js'
+  import LikeButton from './LikeButton.svelte'
+  import { music, clock, player, togglePanel } from '../lib/music.svelte.js'
   import { settings, setSetting } from '../lib/settings.svelte.js'
-
-  let { onopen = undefined } = $props()
+  import { nav, navigate, openOverlay } from '../lib/nav.svelte.js'
 
   const np = $derived(music.np)
   const song = $derived(np.song)
@@ -56,19 +60,24 @@
 <footer class="bar">
   <div class="now">
     {#if song}
-      <button type="button" class="art" onclick={onopen} aria-label="Show Now Playing">
-        <Cover id={song.coverArt} size={44} px={100} />
+      <button type="button" class="art" class:open={nav.overlay === 'nowplaying'} onclick={() => openOverlay('nowplaying')} use:tooltip={nav.overlay === 'nowplaying' ? 'Close Now Playing' : 'Now Playing'}>
+        <Cover id={song.coverArt} size={48} px={100} />
       </button>
       <div class="text">
-        <span class="title" use:tooltip={song.title}>{song.title || 'Untitled'}</span>
-        {#if problem}
-          <span class="artist problem" role="status" use:tooltip={problem}>{problem}</span>
+        {#if song.albumId}
+          <button type="button" class="title link" use:tooltip={song.album ? `${song.title} · ${song.album}` : song.title} onclick={() => navigate({ view: 'album', id: song.albumId, title: song.album })}>{song.title || 'Untitled'}</button>
+        {:else}
+          <span class="title" use:tooltip={song.title}>{song.title || 'Untitled'}</span>
+        {/if}
+        {#if song.artistId}
+          <button type="button" class="artist link" use:tooltip={song.artist} onclick={() => navigate({ view: 'artist', id: song.artistId, title: song.artist })}>{song.artist}</button>
         {:else}
           <span class="artist" use:tooltip={song.artist}>{song.artist}</span>
         {/if}
       </div>
+      <span class="like"><LikeButton {song} size="sm" /></span>
     {:else}
-      <Cover size={44} />
+      <Cover size={48} />
       <div class="text"><span class="idle">Not playing</span></div>
     {/if}
   </div>
@@ -87,23 +96,29 @@
       <IconButton icon={SkipForward} label="Next" disabled={!song || !np.canNext} onclick={player.next} />
       <IconButton icon={np.repeat === 'one' ? Repeat1 : Repeat} label={repeatLabel} pressed={np.repeat !== 'off'} size="sm" onclick={player.cycleRepeat} />
     </div>
-    <div class="seek">
-      <span class="time">{formatTime(song ? shown : 0)}</span>
-      <Slider
-        value={shown}
-        min={0}
-        max={duration || 1}
-        label="Position"
-        valueText={duration > 0 ? `${formatTime(shown)} of ${formatTime(duration)}` : 'Length unknown'}
-        disabled={!song || !duration}
-        oninput={(v) => (scrubbing = v)}
-        onchange={(v) => { scrubbing = null; player.seek(v) }}
-      />
-      <span class="time end">{!song ? '0:00' : duration > 0 ? formatTime(duration) : '--:--'}</span>
-    </div>
+    {#if song && problem}
+      <p class="problem" role="status"><CircleAlert size={13} strokeWidth={2.25} aria-hidden="true" /><span>{problem}</span></p>
+    {:else}
+      <div class="seek">
+        <span class="time">{formatTime(song ? shown : 0)}</span>
+        <Slider
+          value={shown}
+          min={0}
+          max={duration || 1}
+          label="Position"
+          valueText={duration > 0 ? `${formatTime(shown)} of ${formatTime(duration)}` : 'Length unknown'}
+          disabled={!song || !duration}
+          oninput={(v) => (scrubbing = v)}
+          onchange={(v) => { scrubbing = null; player.seek(v) }}
+        />
+        <span class="time end">{!song ? '0:00' : duration > 0 ? formatTime(duration) : '--:--'}</span>
+      </div>
+    {/if}
   </div>
 
-  <div class="volume">
+  <div class="end">
+    <IconButton icon={MicVocal} label={settings.panel === 'lyrics' ? 'Hide lyrics' : 'Lyrics'} pressed={settings.panel === 'lyrics'} size="sm" onclick={() => togglePanel('lyrics')} />
+    <IconButton icon={ListMusic} label={settings.panel === 'queue' ? 'Hide the queue' : 'Queue'} pressed={settings.panel === 'queue'} size="sm" onclick={() => togglePanel('queue')} />
     <IconButton icon={VolumeIcon} label={settings.volume > 0 ? 'Mute' : 'Unmute'} size="sm" onclick={toggleMute} />
     <div class="vol-slider">
       <Slider
@@ -122,28 +137,40 @@
 
 <style>
   .bar {
-    flex: none; display: grid; grid-template-columns: minmax(120px, 1fr) minmax(240px, 420px) minmax(0, 1fr); align-items: center;
-    gap: var(--space-6); height: 76px; padding: 0 var(--space-6); border-top: 0.5px solid var(--separator); background: var(--bg);
+    flex: none; display: grid; grid-template-columns: minmax(140px, 1fr) minmax(260px, 460px) minmax(0, 1fr); align-items: center;
+    gap: var(--space-6); height: 80px; padding: 0 var(--space-6) 0 var(--space-5); border-top: 0.5px solid var(--separator); background: var(--bg);
+    position: relative; z-index: 30;
   }
   .now { display: flex; align-items: center; gap: var(--space-5); min-width: 0; }
   .art { padding: 0; border: none; background: none; border-radius: var(--radius-sm); flex: none; }
   .art:hover :global(.cover) { filter: brightness(0.9); }
-  .text { min-width: 0; display: flex; flex-direction: column; }
-  .title, .artist { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-  .title { font-size: var(--text-md); font-weight: var(--weight-semibold); }
+  .text { min-width: 0; display: flex; flex-direction: column; align-items: flex-start; }
+  .title, .artist { max-width: 100%; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  .link { border: none; background: none; padding: 0; text-align: left; border-radius: var(--radius-xs); }
+  .link:hover { text-decoration: underline; }
+  .title { font-size: var(--text-md); font-weight: var(--weight-semibold); color: var(--text); }
   .artist { font-size: var(--text-sm); color: var(--text-2); }
+  .like { flex: none; }
   .idle { font-size: var(--text-md); color: var(--text-2); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
   .middle { display: flex; flex-direction: column; align-items: stretch; gap: var(--space-1); min-width: 0; }
   .buttons { display: flex; align-items: center; justify-content: center; gap: var(--space-4); }
   .seek { display: grid; grid-template-columns: 40px 1fr 40px; align-items: center; gap: var(--space-4); }
   .time { font-size: var(--text-xs); color: var(--text-2); font-variant-numeric: tabular-nums; text-align: right; }
   .time.end { text-align: left; }
-  .volume { display: flex; align-items: center; justify-content: flex-end; gap: var(--space-3); }
-  .vol-slider { flex: 0 1 110px; min-width: 60px; }
-  /* Narrow windows: the volume keeps only its button, so the song's name has room. */
-  @container main (max-width: 680px) {
-    .bar { grid-template-columns: minmax(0, 1fr) minmax(200px, 280px) auto; gap: var(--space-5); padding: 0 var(--space-5); }
-    .buttons { gap: var(--space-2); }
-    .vol-slider { display: none; }
+  /* The problem replaces the seek bar and is never cut: it wraps to a second line in narrow windows. */
+  .problem {
+    margin: 0; display: flex; align-items: flex-start; justify-content: center; gap: var(--space-3);
+    font-size: var(--text-sm); line-height: var(--leading-tight); color: var(--text-2); text-align: left;
+  }
+  .problem :global(svg) { flex: none; margin-top: 1px; color: var(--danger-text); }
+  .end { display: flex; align-items: center; justify-content: flex-end; gap: var(--space-2); min-width: 0; }
+  .vol-slider { flex: 0 1 100px; min-width: 60px; margin-left: var(--space-2); }
+  /* Narrow windows: Like and the volume slider go (the volume keeps its button), so the song's name has room. */
+  @container main (max-width: 760px) {
+    .bar { grid-template-columns: minmax(0, 1fr) minmax(176px, 240px) auto; gap: var(--space-4); padding: 0 var(--space-4); }
+    .buttons { gap: var(--space-1); }
+    .seek { grid-template-columns: 30px 1fr 30px; gap: var(--space-3); }
+    .now { gap: var(--space-4); }
+    .vol-slider, .like { display: none; }
   }
 </style>
