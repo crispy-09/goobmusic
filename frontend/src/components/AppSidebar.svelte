@@ -22,11 +22,11 @@
   let { compact = false } = $props()
 
   const library = [
-    { view: 'albums', label: 'Albums', icon: Disc3, tint: 'pink' },
-    { view: 'artists', label: 'Artists', icon: MicVocal, tint: 'purple' },
-    { view: 'songs', label: 'Songs', icon: Music2, tint: 'blue' },
-    { view: 'playlists', label: 'Playlists', icon: ListMusic, tint: 'orange' },
-    { view: 'liked', label: 'Liked', icon: Heart, tint: 'red' },
+    { view: 'albums', label: 'Albums', icon: Disc3 },
+    { view: 'artists', label: 'Artists', icon: MicVocal },
+    { view: 'songs', label: 'Songs', icon: Music2 },
+    { view: 'playlists', label: 'Playlists', icon: ListMusic },
+    { view: 'liked', label: 'Liked', icon: Heart },
   ]
 
   const signedIn = $derived(music.account.signedIn)
@@ -53,12 +53,12 @@
   <Sidebar label="Library">
     {#if signedIn}
       <span class="item" use:tooltip={compact ? 'Home' : ''}>
-        <SidebarItem icon={House} label="Home" tint="gray" selected={at('home')} onclick={() => navigate({ view: 'home' })} />
+        <SidebarItem icon={House} label="Home" selected={at('home')} onclick={() => navigate({ view: 'home' })} />
       </span>
       <p class="gk-sidebar-heading">Library</p>
       {#each library as l}
         <span class="item" use:tooltip={compact ? l.label : ''}>
-          <SidebarItem icon={l.icon} label={l.label} tint={l.tint} selected={at(l.view)} onclick={() => navigate({ view: l.view })} />
+          <SidebarItem icon={l.icon} label={l.label} selected={at(l.view)} onclick={() => navigate({ view: l.view })} />
         </span>
       {/each}
       {#if playlists.length}
@@ -84,7 +84,7 @@
       {/if}
     {:else}
       <span class="item" use:tooltip={compact ? 'Sign in' : ''}>
-        <SidebarItem icon={LogIn} label="Sign in" tint="pink" selected={!nav.overlay} onclick={() => (nav.overlay = null)} />
+        <SidebarItem icon={LogIn} label="Sign in" selected={!nav.overlay} onclick={() => (nav.overlay = null)} />
       </span>
     {/if}
   </Sidebar>

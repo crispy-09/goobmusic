@@ -1,14 +1,12 @@
 import '@goobkit/ui/tokens.css'
 import '@goobkit/ui/base.css'
 import { mount } from 'svelte'
-import { System } from '@wailsio/runtime'
-import { setAccent } from '@goobkit/ui'
-import { loadSettings, followThemeSetting } from './lib/settings.svelte.js'
+import { Events, System } from '@wailsio/runtime'
+import { followSuiteTheme } from '@goobkit/ui'
+import { Service as SuiteTheme } from '../bindings/goobkit/theme/index.js'
+import { loadSettings } from './lib/settings.svelte.js'
 import App from './App.svelte'
 import Panel from './Panel.svelte'
-
-// Each app picks its accent once (GoobMessages blue, GoobLink teal, …).
-setAccent('pink')
 
 // One page, two surfaces: the main window loads "/", the macOS menu bar panel loads "/#panel".
 const isPanel = location.hash === '#panel'
@@ -21,6 +19,13 @@ const mac = System.IsMac() || /Macintosh/.test(navigator.userAgent)
 if (mac && !isPanel) root.dataset.titlebar = 'inset'
 
 await loadSettings().catch(() => {})
-followThemeSetting()
+// Light or dark and the colour come from the suite theme shared by every Goob app (Settings > Appearance); pink is
+// GoobMusic's own accent, for the "each app's own colour" choice and as the last fallback.
+await followSuiteTheme({
+  accent: 'pink',
+  get: () => SuiteTheme.Get(),
+  set: (change) => SuiteTheme.Set(change),
+  subscribe: (fn) => Events.On('goob:theme', (e) => fn(e.data)),
+}).catch(() => {})
 
 mount(isPanel ? Panel : App, { target: document.getElementById('app') })

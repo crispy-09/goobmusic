@@ -15,6 +15,8 @@ import (
 
 	"goobmusic/internal/core"
 
+	"goobkit/theme"
+
 	"github.com/wailsapp/wails/v3/pkg/application"
 	"github.com/wailsapp/wails/v3/pkg/events"
 )
@@ -50,6 +52,15 @@ func main() {
 	}
 
 	var app *application.App
+	// The suite theme (GoobKit's contracts/theme.md): light or dark and the colour, shared by every Goob app. Every
+	// change to the shared file, from any app, reaches this app's windows as "goob:theme". GoobMusic never writes
+	// artwork colours there: those stay on its own pages (frontend/src/lib/accent.js).
+	suiteTheme := theme.NewService(theme.Options{OnChange: func(s theme.State) {
+		if app != nil {
+			app.Event.Emit("goob:theme", s)
+		}
+	}})
+	defer theme.Shutdown(suiteTheme)
 	music, err := core.New(core.Options{
 		// GOOBMUSIC_AO picks mpv's audio output for development runs ("null": no sound at all)
 		AudioOutput: os.Getenv("GOOBMUSIC_AO"),
@@ -97,7 +108,7 @@ func main() {
 	app = application.New(application.Options{
 		Name:        appName,
 		Description: "Music library and player for a Subsonic server",
-		Services:    []application.Service{application.NewService(settings), application.NewService(&Music{c: music})},
+		Services:    []application.Service{application.NewService(settings), application.NewService(&Music{c: music}), application.NewService(suiteTheme)},
 		Assets: application.AssetOptions{
 			Handler:    application.AssetFileServerFS(assets),
 			Middleware: coverMiddleware(music),

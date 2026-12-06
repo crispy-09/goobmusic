@@ -195,10 +195,10 @@
   .liked { position: relative; display: flex; flex-direction: column; gap: 1px; container-type: inline-size; }
   .liked-card {
     width: 100%; aspect-ratio: 1; padding: 0; border: none; margin-bottom: var(--space-3); border-radius: var(--radius-md);
-    display: grid; place-items: center; color: var(--on-accent);
-    background: linear-gradient(135deg, var(--accent-hover), var(--accent-active));
+    display: grid; place-items: center; color: var(--text-2);
+    background: var(--fill);
   }
-  .liked-card:hover { filter: brightness(0.95); }
+  .liked-card:hover { background: var(--hover); color: var(--text); }
   .heart { width: 100%; height: 100%; display: grid; place-items: center; }
   .lc-title { font-size: var(--text-md); font-weight: var(--weight-medium); }
   .lc-sub { font-size: var(--text-sm); color: var(--text-2); }

@@ -20,8 +20,7 @@
   import { music, player, startMusic, togglePanel } from './lib/music.svelte.js'
   import { nav, navigate, back, forward, openOverlay, views, sameRoute } from './lib/nav.svelte.js'
   import { settings, setSetting } from './lib/settings.svelte.js'
-  import { showArtAccent } from './lib/accent.js'
-  import { coverColor } from './lib/tint.js'
+  import { followCover } from './lib/accent.js'
   import { modCommand } from './lib/keys.js'
   import { spaceBelongsToTarget, isTyping } from './lib/util.js'
 
@@ -77,12 +76,8 @@
   $effect(() => { document.documentElement.toggleAttribute('data-transport', signedIn) })
 
   // --- artwork colours: the whole app's accent follows the song (setting "artworkColors" = 'app') ---
-  let accentSeq = 0
   $effect(() => {
-    const cover = settings.artworkColors === 'app' ? music.np.song?.coverArt : ''
-    const n = ++accentSeq
-    if (!cover) return showArtAccent(null)
-    coverColor(cover).then((c) => { if (n === accentSeq) showArtAccent(c) })
+    followCover(settings.artworkColors === 'app' ? music.np.song?.coverArt : '')
   })
 
   // --- the search field, shortcuts sheet ---

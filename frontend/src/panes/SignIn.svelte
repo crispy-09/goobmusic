@@ -53,7 +53,7 @@
   .card { margin: auto; width: 100%; max-width: 360px; display: flex; flex-direction: column; gap: var(--space-5); }
   .icon {
     width: 52px; height: 52px; border-radius: 14px; display: grid; place-items: center; align-self: center;
-    background: var(--accent); color: var(--on-accent); margin-bottom: var(--space-2);
+    background: var(--fill); color: var(--text-2); margin-bottom: var(--space-2);
   }
   h1 { margin: 0; font-size: var(--text-xl); font-weight: var(--weight-semibold); text-align: center; }
   .lead { margin: calc(-1 * var(--space-3)) 0 var(--space-3); color: var(--text-2); text-align: center; font-size: var(--text-md); }

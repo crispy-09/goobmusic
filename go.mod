@@ -4,6 +4,8 @@ go 1.26.0
 
 require github.com/wailsapp/wails/v3 v3.1.0
 
+require github.com/fsnotify/fsnotify v1.10.1 // indirect
+
 require (
 	github.com/coder/websocket v1.8.14 // indirect
 	github.com/danieljoos/wincred v1.2.3 // indirect
@@ -14,6 +16,9 @@ require (
 	golang.org/x/sys v0.48.0 // indirect
 	golang.org/x/term v0.46.0 // indirect
 	goobkit/mediasource v0.0.0
+	goobkit/theme v0.0.0
 )
 
 replace goobkit/mediasource => ../GoobKit/go/mediasource
+
+replace goobkit/theme => ../GoobKit/go/theme
