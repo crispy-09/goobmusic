@@ -9,6 +9,7 @@ import (
 	"net/url"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -622,5 +623,20 @@ func TestFolderMovesInTurn(t *testing.T) {
 	e.wait("the downloads back", 10*time.Second, func() bool { return strings.HasPrefix(e.m.File("tr-0062"), c) })
 	if st := e.m.Status(); st.Folder != c || st.Problem != "move" {
 		t.Errorf("after a failed move: %+v", st)
+	}
+}
+
+// A song whose suffix from the server isn't a plain name never makes GoobMusic delete a path built from it.
+func TestServerSuffixNotUsedInPaths(t *testing.T) {
+	e := newEnv(t, Settings{})
+	victim := filepath.Join(e.m.dir, "songs", "victim.part")
+	writeFile(t, victim, "not GoobMusic's to delete by this name")
+	e.m.mu.Lock()
+	e.m.ix.Songs["zz-01"] = &Song{Meta: subsonic.Song{ID: "zz-01", Suffix: "x/../../victim"}}
+	e.m.collectLocked()
+	e.m.mu.Unlock()
+	mustExist(t, victim)
+	if got := partExts("x/../../victim"); slices.Contains(got, "x/../../victim") {
+		t.Errorf("an unsafe suffix is used: %v", got)
 	}
 }

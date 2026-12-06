@@ -69,7 +69,7 @@ type Manager struct {
 	moving    bool
 	filesAt   string     // the folder the downloads are in now (set.Folder unless a move is due or running)
 	moveMu    sync.Mutex // one move at a time
-	server    string // the account SetAccount was given
+	server    string     // the account SetAccount was given
 	user      string
 	// trusted: the index was read as it was written (not recovered): only then are stray files removed
 	trusted bool
