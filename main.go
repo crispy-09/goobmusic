@@ -18,9 +18,9 @@ import (
 
 // Names a new app changes when it copies the template.
 const (
-	appName     = "GoobMusic"         // window title, tray tooltip and menu
-	appID       = "dev.goob.music"    // reverse-DNS; the single-instance key. Match productIdentifier in build/config.yml
-	appSettings = "GoobMusic"         // the settings folder's name in the user's config folder
+	appName     = "GoobMusic"      // window title, tray tooltip and menu
+	appID       = "dev.goob.music" // reverse-DNS; the single-instance key. Match productIdentifier in build/config.yml
+	appSettings = "GoobMusic"      // the settings folder's name in the user's config folder
 )
 
 //go:embed all:frontend/dist
@@ -41,7 +41,7 @@ func main() {
 		Volume:      settings.Float("volume", 0.8),
 		Gapless:     settings.Bool("gapless", true),
 		Scrobble:    settings.Bool("scrobble", true),
-		Keychain:    core.SystemKeychain{},
+		Keychain:    keychainFor(os.Getenv("GOOBMUSIC_KEYCHAIN")),
 		OnChange: func(what string) {
 			if app != nil {
 				app.Event.Emit("music:changed", what)
@@ -146,4 +146,14 @@ func showMain(w *application.WebviewWindow) {
 			application.Get().Show() // also activates the app, so the window comes to the front
 		}
 	})
+}
+
+// keychainFor picks where the login is kept. "memory" (for development builds) keeps it only while the app runs:
+// an unsigned or ad-hoc signed build changes identity with every build, and the system would ask the user each
+// time whether the new build may read the login the previous one saved.
+func keychainFor(mode string) core.Keychain {
+	if mode == "memory" {
+		return nil
+	}
+	return core.SystemKeychain{}
 }
