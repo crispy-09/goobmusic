@@ -1,3 +1,5 @@
+//go:build goobdev
+
 package core
 
 import (
