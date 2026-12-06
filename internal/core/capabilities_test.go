@@ -385,3 +385,37 @@ func TestRemoveLastPlayingItem(t *testing.T) {
 		return f.c.Queue().Index == 0 && s.Paused
 	})
 }
+
+// The analysis runs only while a consumer listens, the source serves and the user's switch is on: the switch
+// turns it off and on, and a LevelsListening(true) that arrives after StopSource changes nothing.
+func TestLevelsSwitchAndLateListening(t *testing.T) {
+	if !player.LevelsSupported {
+		t.Skip("no levels on this system")
+	}
+	f := setup(t)
+	f.req(t, map[string]any{"type": "subscribe", "topics": []string{"state", "levels"}})
+	waitFor(t, "the analysis", 2*time.Second, f.c.Player().LevelsOn)
+	f.c.SetLevelsShared(false)
+	if f.c.Player().LevelsOn() {
+		t.Error("the switch off left the analysis running")
+	}
+	f.c.SetLevelsShared(true)
+	if !f.c.Player().LevelsOn() {
+		t.Error("the switch on didn't bring it back while a consumer listens")
+	}
+	f.c.StopSource()
+	if f.c.Player().LevelsOn() {
+		t.Fatal("the analysis runs after StopSource")
+	}
+	f.c.levelsListening(true) // queued in the library before the source closed
+	time.Sleep(100 * time.Millisecond)
+	if f.c.Player().LevelsOn() {
+		t.Error("a late LevelsListening(true) turned the analysis on with nobody listening")
+	}
+	f.c.mu.Lock()
+	running := f.c.levelsRunning
+	f.c.mu.Unlock()
+	if running {
+		t.Error("the levels loop still runs")
+	}
+}

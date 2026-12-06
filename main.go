@@ -116,6 +116,7 @@ func main() {
 		Keychain:     keychainFor(os.Getenv("GOOBMUSIC_KEYCHAIN"), dev),
 		Offline:      downloads,
 		DownloadsOff: !settings.Bool("downloads", true),
+		LevelsOff:    !settings.Bool("shareLevels", true),
 		OnChange: func(what string) {
 			if app != nil {
 				app.Event.Emit("music:changed", what)
@@ -152,6 +153,8 @@ func main() {
 			downloads.SetMetered(on && meteredNow.Load())
 		case "downloadFolder", "downloadFormat", "downloadBitrate", "downloadLimit":
 			downloads.Configure(downloadSettings(settings, folder))
+		case "shareLevels":
+			music.SetLevelsShared(on)
 		case "shareNowPlaying":
 			if dev {
 				return

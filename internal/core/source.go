@@ -68,6 +68,7 @@ func (c *Core) StartSource(o SourceOptions) error {
 	if err != nil {
 		return err
 	}
+	c.applyLevels() // a consumer may have subscribed before the source was recorded
 	c.publishAll()
 	return nil
 }
@@ -79,16 +80,12 @@ func (c *Core) StopSource() {
 	c.mu.Lock()
 	src := c.src
 	c.src, c.srcErr, c.consumers = nil, nil, nil
-	wasLevels := c.levelsOn
-	c.levelsOn = false
+	c.levelsWanted = false
 	c.mu.Unlock()
 	if src != nil {
 		src.Close()
 	}
-	if wasLevels { // nobody can listen any more: the analysis leaves the filter chain
-		c.p.SetLevels(false)
-		c.kickLevels()
-	}
+	c.applyLevels() // nobody can listen any more: the analysis leaves the filter chain (and a late call can't bring it back)
 	c.changed("consumers")
 }
 

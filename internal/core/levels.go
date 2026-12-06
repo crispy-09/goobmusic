@@ -14,9 +14,35 @@ const levelsEvery = 35 * time.Millisecond // the library sends at most one per 1
 
 // levelsListening is the source's LevelsListening: the first subscriber came (true) or the last went.
 func (c *Core) levelsListening(on bool) {
+	c.mu.Lock()
+	c.levelsWanted = on
+	c.mu.Unlock()
+	c.applyLevels()
+}
+
+// SetLevelsShared is the user's switch "Send sound levels to visualisers" (off: the analysis never runs, so it
+// costs nothing even while a visualiser is subscribed).
+func (c *Core) SetLevelsShared(on bool) {
+	c.mu.Lock()
+	c.levelsOff = !on
+	c.mu.Unlock()
+	c.applyLevels()
+}
+
+// applyLevels puts the analysis in mpv's filter chain exactly while it is wanted: a consumer listens, the source
+// serves (a LevelsListening(true) that arrives after StopSource changes nothing) and the user's switch is on. One
+// change at a time, decided and made under levelsMu, so a late call can't undo a later one.
+func (c *Core) applyLevels() {
+	c.levelsMu.Lock()
+	defer c.levelsMu.Unlock()
+	c.mu.Lock()
+	on := c.levelsWanted && c.src != nil && !c.levelsOff
+	c.mu.Unlock()
 	if err := c.p.SetLevels(on); err != nil {
-		c.opts.Logf("levels: %v", err)
-		return
+		if on {
+			c.opts.Logf("levels: %v", err)
+		}
+		on = false
 	}
 	c.mu.Lock()
 	c.levelsOn = on

@@ -46,7 +46,9 @@ type Options struct {
 	// DownloadsOff: the user's switch for downloads is off (the files stay; nothing is fetched, shown or played
 	// from them).
 	DownloadsOff bool
-	Logf         func(format string, args ...any)
+	// LevelsOff: the user's switch "Send sound levels to visualisers" is off (the analysis never runs)
+	LevelsOff bool
+	Logf      func(format string, args ...any)
 }
 
 // Keychain is where the login is kept.
@@ -112,9 +114,13 @@ type Core struct {
 
 	src    *ms.Source
 	srcErr error
-	// sound levels (levels.go): someone listens, the loop runs, wake the loop
+	// sound levels (levels.go): the analysis is on, the loop runs, wake the loop; a consumer asked for them; the
+	// user's switch is off; one change of the analysis at a time
 	levelsOn      bool
 	levelsRunning bool
+	levelsWanted  bool
+	levelsOff     bool
+	levelsMu      sync.Mutex
 	levelsKick    chan struct{}
 	consumers     []ms.ConsumerInfo
 
@@ -130,7 +136,7 @@ func New(o Options) (*Core, error) {
 	}
 	c := &Core{opts: o, q: queue.New(o.Seed), lyrics: map[string]*subsonic.Lyrics{}, scrobble: o.Scrobble,
 		gapless: o.Gapless, changes: make(chan string, 64), quit: make(chan struct{}), openWait: map[uint64]chan error{},
-		online: true, netPoke: make(chan struct{}, 1), downloadsOff: o.DownloadsOff,
+		online: true, netPoke: make(chan struct{}, 1), downloadsOff: o.DownloadsOff, levelsOff: o.LevelsOff,
 		likes: map[string]bool{}, pendingLikes: map[string]bool{}, levelsKick: make(chan struct{}, 1)}
 	c.rem.file, c.rem.remember = o.QueueFile, o.RememberQueue
 	p, err := player.New(player.Options{AudioOutput: o.AudioOutput, Volume: o.Volume, Gapless: o.Gapless}, c.playerEvent)
