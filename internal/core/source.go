@@ -4,10 +4,12 @@ import (
 	"bytes"
 	"context"
 	"image"
+	"image/color"
 	"image/jpeg"
 	_ "image/png"
 	"math"
 	"regexp"
+	"strconv"
 	"strings"
 	"sync"
 	"time"
@@ -30,6 +32,11 @@ type SourceOptions struct {
 
 // StartSource serves GoobMusic as a media source. On failure the reason is kept for the settings (SourceProblem).
 func (c *Core) StartSource(o SourceOptions) error {
+	c.srcMu.Lock()
+	defer c.srcMu.Unlock()
+	if !devBuild {
+		o.Checker = nil // a release build always checks signatures
+	}
 	c.mu.Lock()
 	if c.src != nil {
 		c.mu.Unlock()
@@ -57,6 +64,8 @@ func (c *Core) StartSource(o SourceOptions) error {
 
 // StopSource stops serving: consumers see GoobMusic go.
 func (c *Core) StopSource() {
+	c.srcMu.Lock()
+	defer c.srcMu.Unlock()
 	c.mu.Lock()
 	src := c.src
 	c.src, c.srcErr, c.consumers = nil, nil, nil
@@ -107,9 +116,7 @@ func (h handler) Command(ctx context.Context, cmd ms.Command) (map[string]any, e
 	case "togglePlay":
 		c.TogglePlay()
 	case "next":
-		if !c.Next() {
-			return nil, ms.Errorf(ms.CodeUnsupported, "This is the end of the queue")
-		}
+		c.Next() // at the end of the queue (repeat off) nothing changes, as with the window's button; can.next says so
 	case "previous":
 		c.Previous()
 	case "seek":
@@ -145,31 +152,94 @@ func (c *Core) playQueueItem(index int, itemID string) error {
 		return ms.Errorf(ms.CodeStale, "The queue has changed")
 	}
 	c.q.Jump(index)
+	c.freshLocked()
 	c.loadLocked(0, false)
 	c.mu.Unlock()
 	c.trackChanged()
 	return nil
 }
 
-// Artwork fetches cover art from the server and fits it into maxSize pixels and the contract's 512 KB.
+// Artwork fetches cover art from the server and fits it into maxSize pixels and the contract's 512 KB. Fitted
+// pictures are kept (per cover and size) so several consumers asking for the same cover cost one fetch.
 func (h handler) Artwork(ctx context.Context, id string, maxSize int) (*ms.Artwork, error) {
-	cl := h.c.Client()
+	c := h.c
+	cl := c.Client()
 	if cl == nil {
 		return nil, ms.Errorf(ms.CodeNotFound, "Not signed in")
 	}
 	if maxSize <= 0 || maxSize > 1200 {
 		maxSize = 600
 	}
+	key := id + "\n" + strconv.Itoa(maxSize)
+	if a, ok := c.art.get(key); ok {
+		return a, nil
+	}
 	data, mime, err := cl.Cover(ctx, id, maxSize)
 	if err != nil {
+		if ctx.Err() != nil {
+			return nil, ctx.Err()
+		}
 		return nil, ms.Errorf(ms.CodeNotFound, "No such artwork")
 	}
-	return FitArtwork(data, mime, maxSize)
+	a, err := FitArtwork(ctx, data, mime, maxSize)
+	if err != nil {
+		return nil, err
+	}
+	c.art.put(key, a)
+	return a, nil
+}
+
+// artCache keeps fitted artwork, the least recently used going first beyond 8 MB.
+type artCache struct {
+	mu    sync.Mutex
+	items map[string]*artItem
+	bytes int
+}
+
+type artItem struct {
+	a    *ms.Artwork
+	used time.Time
+}
+
+func (ac *artCache) get(k string) (*ms.Artwork, bool) {
+	ac.mu.Lock()
+	defer ac.mu.Unlock()
+	it, ok := ac.items[k]
+	if !ok {
+		return nil, false
+	}
+	it.used = time.Now()
+	return it.a, true
+}
+
+func (ac *artCache) put(k string, a *ms.Artwork) {
+	ac.mu.Lock()
+	defer ac.mu.Unlock()
+	if ac.items == nil {
+		ac.items = map[string]*artItem{}
+	}
+	if old, ok := ac.items[k]; ok {
+		ac.bytes -= len(old.a.Data)
+	}
+	ac.items[k] = &artItem{a: a, used: time.Now()}
+	ac.bytes += len(a.Data)
+	for ac.bytes > 8<<20 && len(ac.items) > 1 {
+		var oldK string
+		var oldT time.Time
+		for k2, v := range ac.items {
+			if k2 != k && (oldK == "" || v.used.Before(oldT)) {
+				oldK, oldT = k2, v.used
+			}
+		}
+		ac.bytes -= len(ac.items[oldK].a.Data)
+		delete(ac.items, oldK)
+	}
 }
 
 // FitArtwork scales an image down to maxSize pixels on its longer side and re-encodes it as JPEG until it is at
-// most 512 KB. An image that already fits is passed on as it is.
-func FitArtwork(data []byte, mime string, maxSize int) (*ms.Artwork, error) {
+// most 512 KB. An image that already fits is passed on as it is. The full-size picture is scaled once; later
+// steps work on the small copy, and ctx is checked between them.
+func FitArtwork(ctx context.Context, data []byte, mime string, maxSize int) (*ms.Artwork, error) {
 	cfg, _, err := image.DecodeConfig(bytes.NewReader(data))
 	if err != nil {
 		return nil, ms.Errorf(ms.CodeNotFound, "The artwork couldn't be read")
@@ -184,55 +254,99 @@ func FitArtwork(data []byte, mime string, maxSize int) (*ms.Artwork, error) {
 	if err != nil {
 		return nil, ms.Errorf(ms.CodeNotFound, "The artwork couldn't be read")
 	}
+	if ctx.Err() != nil {
+		return nil, ctx.Err()
+	}
+	work := scale(img, maxSize)
 	size := maxSize
 	for quality := 88; ; {
-		scaled := scale(img, size)
+		if ctx.Err() != nil {
+			return nil, ctx.Err()
+		}
 		var buf bytes.Buffer
-		jpeg.Encode(&buf, scaled, &jpeg.Options{Quality: quality})
+		jpeg.Encode(&buf, work, &jpeg.Options{Quality: quality})
 		if buf.Len() <= ms.MaxArtworkBytes {
-			b := scaled.Bounds()
+			b := work.Bounds()
 			return &ms.Artwork{Mime: "image/jpeg", Width: b.Dx(), Height: b.Dy(), Data: buf.Bytes()}, nil
 		}
 		if quality > 60 {
 			quality -= 14
 		} else {
 			size = size * 3 / 4
-		}
-		if size < 32 {
-			return nil, ms.Errorf(ms.CodeInternal, "The artwork couldn't be made small enough")
+			if size < 32 {
+				return nil, ms.Errorf(ms.CodeInternal, "The artwork couldn't be made small enough")
+			}
+			work = scale(work, size)
 		}
 	}
 }
 
-// scale fits img into size×size by averaging the source pixels under each target pixel.
-func scale(img image.Image, size int) image.Image {
+// scale fits img into size×size by averaging the source pixels under each target pixel. JPEG (YCbCr) and RGBA
+// pictures are read directly; others through the generic interface.
+func scale(img image.Image, size int) *image.RGBA {
 	b := img.Bounds()
 	w, h := b.Dx(), b.Dy()
 	if w <= size && h <= size {
-		return img
+		if r, ok := img.(*image.RGBA); ok {
+			return r
+		}
+		size = max(w, h)
 	}
 	f := math.Max(float64(w), float64(h)) / float64(size)
 	nw, nh := max(1, int(float64(w)/f)), max(1, int(float64(h)/f))
+	px := pixelReader(img)
 	out := image.NewRGBA(image.Rect(0, 0, nw, nh))
 	for y := 0; y < nh; y++ {
 		y0, y1 := b.Min.Y+int(float64(y)*f), b.Min.Y+max(int(float64(y+1)*f), int(float64(y)*f)+1)
 		for x := 0; x < nw; x++ {
 			x0, x1 := b.Min.X+int(float64(x)*f), b.Min.X+max(int(float64(x+1)*f), int(float64(x)*f)+1)
-			var r, g, bl, a, n uint64
+			var r, g, bl, a, n uint32
 			for sy := y0; sy < min(y1, b.Max.Y); sy++ {
 				for sx := x0; sx < min(x1, b.Max.X); sx++ {
-					cr, cg, cb, ca := img.At(sx, sy).RGBA()
-					r, g, bl, a, n = r+uint64(cr), g+uint64(cg), bl+uint64(cb), a+uint64(ca), n+1
+					cr, cg, cb, ca := px(sx, sy)
+					r, g, bl, a, n = r+cr, g+cg, bl+cb, a+ca, n+1
 				}
 			}
 			if n == 0 {
 				continue
 			}
 			i := out.PixOffset(x, y)
-			out.Pix[i], out.Pix[i+1], out.Pix[i+2], out.Pix[i+3] = uint8(r/n>>8), uint8(g/n>>8), uint8(bl/n>>8), uint8(a/n>>8)
+			out.Pix[i], out.Pix[i+1], out.Pix[i+2], out.Pix[i+3] = uint8(r/n), uint8(g/n), uint8(bl/n), uint8(a/n)
 		}
 	}
 	return out
+}
+
+// pixelReader returns 8-bit RGBA for a pixel, with fast paths for the types decoders produce.
+func pixelReader(img image.Image) func(x, y int) (r, g, b, a uint32) {
+	switch m := img.(type) {
+	case *image.YCbCr:
+		return func(x, y int) (uint32, uint32, uint32, uint32) {
+			yi, ci := m.YOffset(x, y), m.COffset(x, y)
+			r, g, b := color.YCbCrToRGB(m.Y[yi], m.Cb[ci], m.Cr[ci])
+			return uint32(r), uint32(g), uint32(b), 255
+		}
+	case *image.RGBA:
+		return func(x, y int) (uint32, uint32, uint32, uint32) {
+			i := m.PixOffset(x, y)
+			return uint32(m.Pix[i]), uint32(m.Pix[i+1]), uint32(m.Pix[i+2]), uint32(m.Pix[i+3])
+		}
+	case *image.NRGBA:
+		return func(x, y int) (uint32, uint32, uint32, uint32) {
+			i := m.PixOffset(x, y)
+			a := uint32(m.Pix[i+3])
+			return uint32(m.Pix[i]) * a / 255, uint32(m.Pix[i+1]) * a / 255, uint32(m.Pix[i+2]) * a / 255, a
+		}
+	case *image.Gray:
+		return func(x, y int) (uint32, uint32, uint32, uint32) {
+			v := uint32(m.Pix[m.PixOffset(x, y)])
+			return v, v, v, 255
+		}
+	}
+	return func(x, y int) (uint32, uint32, uint32, uint32) {
+		r, g, b, a := img.At(x, y).RGBA()
+		return r >> 8, g >> 8, b >> 8, a >> 8
+	}
 }
 
 // --- hand-over ---
@@ -245,9 +359,11 @@ type lookup struct {
 
 // PlayItems is the contract's hand-over: find each item in the library (by id when the items are ours, else by
 // external ids, else by title, artist, album and duration), replace the queue with what was found, shuffle off,
-// and start at the start item (or the next one found, or the nearest before it). Items still being looked up
-// when playback starts are added in their place later.
+// and start at the start item (or the next one found, or the last one before it). Playback starts as soon as the
+// start item is found; items still being looked up then are added in their place when found. The reply comes once
+// the start item is open and able to play (or failed to open).
 func (c *Core) PlayItems(ctx context.Context, req ms.PlayItems) (ms.PlayItemsResult, error) {
+	received := time.Now()
 	cl := c.Client()
 	if cl == nil {
 		return ms.PlayItemsResult{}, ms.Errorf(ms.CodeNotFound, "GoobMusic isn't signed in to a server")
@@ -282,10 +398,11 @@ func (c *Core) PlayItems(ctx context.Context, req ms.PlayItems) (ms.PlayItemsRes
 			mu.Unlock()
 		}(i)
 	}
-	go func() { wg.Wait(); cancelLook() }()
+	all := make(chan struct{})
+	go func() { wg.Wait(); close(all); cancelLook() }()
 
-	// wait for the start item, then (if it wasn't found) for the rest; keep 2 s of the 15 s for loading
-	budget, cancel := context.WithTimeout(ctx, 12*time.Second)
+	// the start item; if it isn't in the library, the rest (a fallback is needed). Keep time for opening.
+	budget, cancel := context.WithTimeout(ctx, 11*time.Second)
 	defer cancel()
 	select {
 	case <-done[req.Start]:
@@ -294,19 +411,11 @@ func (c *Core) PlayItems(ctx context.Context, req ms.PlayItems) (ms.PlayItemsRes
 	mu.Lock()
 	startFound := results[req.Start].song != nil
 	mu.Unlock()
-	// the rest: until all are found if the start item wasn't (a fallback is needed), else for a moment, so a quick
-	// server gives a complete answer; whatever is still being looked up after that is added later
-	all := make(chan struct{})
-	go func() { wg.Wait(); close(all) }()
-	grace := budget
-	if startFound {
-		var cancelGrace context.CancelFunc
-		grace, cancelGrace = context.WithTimeout(budget, 1500*time.Millisecond)
-		defer cancelGrace()
-	}
-	select {
-	case <-all:
-	case <-grace.Done():
+	if !startFound {
+		select {
+		case <-all:
+		case <-budget.Done():
+		}
 	}
 	if ctx.Err() != nil {
 		return ms.PlayItemsResult{}, ctx.Err()
@@ -355,29 +464,54 @@ func (c *Core) PlayItems(ctx context.Context, req ms.PlayItems) (ms.PlayItemsRes
 		if started < 0 {
 			started, startAt = idx[len(idx)-1], len(idx)-1
 		}
+	} else if !req.Paused {
+		// the old player kept playing while the song was looked up: catch up with it
+		position += time.Since(received).Seconds()
 	}
 	if d := songs[startAt].Duration; d > 0 && position >= d {
 		position = 0
 	}
 	c.mu.Lock()
 	c.q.SetInOrder(songs, startAt)
+	c.queueGen++
+	gen := c.queueGen
 	uids := map[int]uint64{} // items index → queue uid, for placing late finds
 	for k, it := range c.q.Items() {
 		uids[idx[k]] = it.UID
 	}
+	startUID := uids[started]
+	opened := make(chan error, 1)
+	c.openWait[startUID] = opened
+	c.freshLocked()
 	c.loadLocked(position, req.Paused)
 	c.lastActive = time.Now()
 	c.mu.Unlock()
 	c.queueChanged()
 	c.trackChanged()
 	if pending > 0 {
-		go c.placeLate(snapshot, done, &mu, results, uids)
+		go c.placeLate(gen, snapshot, done, &mu, results, uids)
+	}
+	// reply when the start item is open, within the request's deadline
+	wait, cancelWait := context.WithTimeout(ctx, 14*time.Second-time.Since(received))
+	defer cancelWait()
+	var openErr error
+	select {
+	case openErr = <-opened:
+	case <-wait.Done():
+	}
+	c.mu.Lock()
+	delete(c.openWait, startUID)
+	c.mu.Unlock()
+	if openErr != nil {
+		return ms.PlayItemsResult{}, ms.Errorf(ms.CodeInternal, "The song couldn't be played")
 	}
 	return ms.PlayItemsResult{Found: found, Missing: missing, Pending: pending, Started: started}, nil
 }
 
-// placeLate adds items found after playback started, each after the nearest earlier item still in the queue.
-func (c *Core) placeLate(snapshot []lookup, done []chan struct{}, mu *sync.Mutex, results []lookup, uids map[int]uint64) {
+// placeLate adds items found after playback started, in their hand-over order: after the nearest earlier item
+// still in the queue, else before the nearest later one, else at the end. It gives up as soon as the queue is
+// replaced (by the user or another hand-over).
+func (c *Core) placeLate(gen uint64, snapshot []lookup, done []chan struct{}, mu *sync.Mutex, results []lookup, uids map[int]uint64) {
 	for i, r := range snapshot {
 		if r.known {
 			continue
@@ -390,19 +524,29 @@ func (c *Core) placeLate(snapshot []lookup, done []chan struct{}, mu *sync.Mutex
 			continue
 		}
 		c.mu.Lock()
-		at := 0
-		for j := i - 1; j >= 0; j-- {
+		if c.queueGen != gen {
+			c.mu.Unlock()
+			return
+		}
+		at := -1
+		for j := i - 1; j >= 0 && at < 0; j-- {
 			if u, ok := uids[j]; ok {
 				if k := c.q.IndexOf(u); k >= 0 {
 					at = k + 1
-					break
 				}
 			}
 		}
-		c.q.InsertAt(at, *s)
-		if it, ok := c.q.At(at); ok {
-			uids[i] = it.UID
+		for j := i + 1; j < len(snapshot) && at < 0; j++ {
+			if u, ok := uids[j]; ok {
+				if k := c.q.IndexOf(u); k >= 0 {
+					at = k
+				}
+			}
 		}
+		if at < 0 {
+			at = c.q.Len()
+		}
+		uids[i] = c.q.InsertAt(at, *s)
 		c.followLocked()
 		c.mu.Unlock()
 		c.queueChanged()
@@ -418,7 +562,7 @@ func (c *Core) findItem(ctx context.Context, cl *subsonic.Client, it ms.PlayItem
 	}
 	// the title as given, then without bracketed parts ("(Remastered)"), then the artist's songs
 	queries := []string{it.Title}
-	if plain := strings.TrimSpace(bracketed.ReplaceAllString(it.Title, "")); plain != "" && plain != it.Title {
+	if plain := strings.TrimSpace(bracketed.ReplaceAllString(it.Title, "")); alnum(plain) != "" && plain != it.Title {
 		queries = append(queries, plain)
 	}
 	if it.Artist != "" {
@@ -479,19 +623,30 @@ func matchScore(it ms.PlayItem, s *subsonic.Song) int {
 	return score
 }
 
-var bracketed = regexp.MustCompile(`\s*[\(\[][^\)\]]*[\)\]]`)
+var (
+	bracketed   = regexp.MustCompile(`\s*[\(\[][^\)\]]*[\)\]]`)
+	artistSplit = regexp.MustCompile(`(?i)\s*(,|&|;|/| and | feat\.? | ft\.? | x )\s*`)
+)
 
-// norm lowercases, drops bracketed parts ("(Remastered)") and everything but letters and digits.
+// norm lowercases, drops bracketed parts ("(Remastered)") and everything but letters and digits. A title that is
+// only a bracketed part ("(Intro)") keeps it, so such titles don't all match each other.
 func norm(s string) string {
-	s = bracketed.ReplaceAllString(strings.ToLower(s), "")
+	low := strings.ToLower(s)
+	if out := alnum(bracketed.ReplaceAllString(low, "")); out != "" {
+		return out
+	}
+	if out := alnum(low); out != "" {
+		return out
+	}
+	return strings.TrimSpace(low)
+}
+
+func alnum(s string) string {
 	var b strings.Builder
 	for _, r := range s {
 		if unicode.IsLetter(r) || unicode.IsDigit(r) {
 			b.WriteRune(r)
 		}
-	}
-	if b.Len() == 0 {
-		return strings.ToLower(strings.TrimSpace(s))
 	}
 	return b.String()
 }
@@ -501,8 +656,7 @@ func sameArtist(a, b string) bool {
 	if norm(a) == norm(b) {
 		return true
 	}
-	split := regexp.MustCompile(`(?i)\s*(,|&|;|/| and | feat\.? | ft\.? | x )\s*`)
-	pa, pb := split.Split(a, -1), split.Split(b, -1)
+	pa, pb := artistSplit.Split(a, -1), artistSplit.Split(b, -1)
 	for _, x := range pa {
 		for _, y := range pb {
 			if norm(x) != "" && norm(x) == norm(y) {

@@ -6,6 +6,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"strings"
 	"sync"
 	"time"
 
@@ -62,20 +63,32 @@ type Core struct {
 	loadedUID  uint64  // what mpv is playing (or opening)
 	loadStart  float64 // where loadedUID starts
 	lastActive time.Time
-	errorsRow  int
 	expectIdle bool
-	lyrics     map[string]*subsonic.Lyrics // by song id; nil value: the server has none
-	lyricsFor  uint64                      // the queue uid the published lyrics are for
-	listen     listening
-	scrobble   bool
-	gapless    bool
+	// failures: errorsRow counts items in a row that ended in an error before ever opening; failFirst is where
+	// that run began (and failPos the position there), where playback lands when it gives up
+	errorsRow int
+	failFirst uint64
+	failPos   float64
+	problem   string  // shown while playback is stopped by a failure
+	resumeAt  float64 // where Play resumes the current item when nothing is loaded
+	playSeq   uint64  // one per play of an item (a repeat is a new play), for scrobbling
+	queueGen  uint64  // one per queue replacement; late hand-over finds belong to one generation
+	openWait  map[uint64]chan error
+	srcMu     sync.Mutex // StartSource and StopSource one at a time
+	art       artCache
+	lyrics    map[string]*subsonic.Lyrics // by song id; nil value: the server has none
+	lyricsFor uint64                      // the queue uid the published lyrics are for
+	listen    listening
+	scrobble  bool
+	gapless   bool
 
 	src       *ms.Source
 	srcErr    error
 	consumers []ms.ConsumerInfo
 
-	changes chan string
-	quit    chan struct{}
+	changes   chan string
+	quit      chan struct{}
+	closeOnce sync.Once
 }
 
 // New starts the core and its player. It reads the stored login, if any.
@@ -84,7 +97,7 @@ func New(o Options) (*Core, error) {
 		o.Logf = func(string, ...any) {}
 	}
 	c := &Core{opts: o, q: queue.New(o.Seed), lyrics: map[string]*subsonic.Lyrics{}, scrobble: o.Scrobble,
-		gapless: o.Gapless, changes: make(chan string, 64), quit: make(chan struct{})}
+		gapless: o.Gapless, changes: make(chan string, 64), quit: make(chan struct{}), openWait: map[uint64]chan error{}}
 	p, err := player.New(player.Options{AudioOutput: o.AudioOutput, Volume: o.Volume, Gapless: o.Gapless}, c.playerEvent)
 	if err != nil {
 		return nil, err
@@ -105,14 +118,11 @@ func New(o Options) (*Core, error) {
 
 // Close stops serving and playing.
 func (c *Core) Close() {
-	select {
-	case <-c.quit:
-		return
-	default:
-	}
-	close(c.quit)
-	c.StopSource()
-	c.p.Close()
+	c.closeOnce.Do(func() {
+		c.StopSource() // waits for consumers' commands in flight, which use the player
+		close(c.quit)
+		c.p.Close()
+	})
 }
 
 func (c *Core) changed(what string) {
@@ -155,6 +165,8 @@ type Account struct {
 	SignedIn bool   `json:"signedIn"`
 	Server   string `json:"server"`
 	User     string `json:"user"`
+	// Insecure: the server is reached over plain http, so the login token travels unencrypted.
+	Insecure bool `json:"insecure"`
 }
 
 // Account says who is signed in.
@@ -165,7 +177,7 @@ func (c *Core) Account() Account {
 		return Account{}
 	}
 	a := c.client.Auth()
-	return Account{SignedIn: true, Server: a.Server, User: a.User}
+	return Account{SignedIn: true, Server: a.Server, User: a.User, Insecure: strings.HasPrefix(strings.ToLower(a.Server), "http://")}
 }
 
 // SignIn checks the login with the server and keeps it (as a salted token) in the keychain.
@@ -208,6 +220,8 @@ func (c *Core) SignOut() error {
 	c.mu.Lock()
 	c.client = nil
 	c.q.Clear()
+	c.queueGen++
+	c.problem, c.resumeAt = "", 0
 	c.expectIdle = true
 	c.loadedUID, c.nextUID = 0, 0
 	c.mu.Unlock()

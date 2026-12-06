@@ -94,7 +94,7 @@ func TestPlaybackNull(t *testing.T) {
 		t.Fatalf("status: %+v", s)
 	}
 	// the clock against mpv's own reading
-	off, _ := p.preciseOffset()
+	off, _ := p.preciseOffset(1)
 	now := time.Now()
 	mpvPos := off + float64(now.UnixNano())/1e9
 	if d := math.Abs(p.Status().PositionNow(now) - mpvPos); d > 0.05 {
@@ -199,5 +199,59 @@ func TestGaplessPCM(t *testing.T) {
 	}
 	if frames < 3*n || frames > 3*n+rate/10 {
 		t.Errorf("output length %d frames, input %d", frames, 3*n)
+	}
+}
+
+// The entry maps stay small however often the next entry is replaced.
+func TestEntriesPruned(t *testing.T) {
+	dir := t.TempDir()
+	f := filepath.Join(dir, "a.wav")
+	writeWAV(t, f, 0, 10*rate)
+	r := newRecorder()
+	p, err := New(Options{AudioOutput: "null", Gapless: true}, r.on)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer p.Close()
+	p.Load(Entry{UID: 1, URL: f}, &Entry{UID: 2, URL: f}, 0, false)
+	r.wait(t, Started, 1, 5*time.Second)
+	for i := 0; i < 200; i++ {
+		p.SetNext(&Entry{UID: uint64(10 + i), URL: f})
+	}
+	if n := p.Entries(); n > 3 {
+		t.Errorf("%d entries mapped after 200 SetNext calls", n)
+	}
+}
+
+// The clock is refined at any rate, not only at 1.
+func TestClockAtRate(t *testing.T) {
+	dir := t.TempDir()
+	f := filepath.Join(dir, "a.wav")
+	writeWAV(t, f, 0, 20*rate)
+	r := newRecorder()
+	p, err := New(Options{AudioOutput: "null", Gapless: true}, r.on)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer p.Close()
+	p.Load(Entry{UID: 1, URL: f}, nil, 0, false)
+	r.wait(t, Started, 1, 5*time.Second)
+	p.SetRate(1.5)
+	time.Sleep(1500 * time.Millisecond)
+	worst := 0.0
+	for i := 0; i < 5; i++ {
+		time.Sleep(700 * time.Millisecond)
+		s := p.Status()
+		off, ok := p.PreciseOffset()
+		if !ok {
+			continue
+		}
+		now := time.Now()
+		mpv := off + 1.5*float64(now.UnixNano())/1e9
+		worst = math.Max(worst, math.Abs(s.PositionNow(now)-mpv))
+	}
+	t.Logf("rate 1.5: worst clock difference %.1f ms", worst*1000)
+	if worst > 0.05 {
+		t.Errorf("clock off by %.3f s at rate 1.5", worst)
 	}
 }

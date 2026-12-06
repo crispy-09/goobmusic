@@ -40,6 +40,9 @@ const (
 	Idle
 	// Changed: the status changed (pause, seek, buffering, duration, volume, rate, a corrected clock).
 	Changed
+	// Opened: the entry that Started is open and its audio is starting (mpv's first playback-restart for it).
+	// Only from here is an entry known to be playable.
+	Opened
 )
 
 // Event is sent to the owner, on the player's own goroutine. Don't block in the handler.
@@ -48,6 +51,10 @@ type Event struct {
 	UID  uint64
 	EOF  bool
 	Err  string
+	// Pos is how far an Ended entry had played (seconds); with Duration, a stream cut short by the network shows as
+	// an EOF well before the end.
+	Pos      float64
+	Duration float64
 }
 
 // Status is the player's state. Position was the position at PositionAt; while playing (not Paused, not
@@ -87,6 +94,7 @@ type Player struct {
 	entries  map[int64]uint64 // mpv playlist entry id → queue uid
 	curEntry int64
 	loading  bool              // between start-file and playback-restart
+	opened   bool              // the current entry had its first playback-restart
 	cacheW   bool              // paused-for-cache
 	pending  *float64          // a seek asked for while the file was still opening (mpv drops those)
 	starts   map[int64]float64 // where entries loaded with a start position begin
@@ -241,6 +249,7 @@ func (p *Player) Load(cur Entry, next *Entry, start float64, paused bool) error 
 	if err := p.m.command(args...); err != nil {
 		return err
 	}
+	p.pruneLocked()
 	if err := p.registerLocked(cur.UID); err != nil {
 		return err
 	}
@@ -268,6 +277,38 @@ func (p *Player) registerLocked(uid uint64) error {
 	return nil
 }
 
+// pruneLocked forgets the mappings of entries no longer in mpv's playlist (removed ones never start). The entry
+// being played or opened is always in the playlist, so its mapping stays even if its start-file isn't handled yet.
+func (p *Player) pruneLocked() {
+	n, err := p.m.getInt("playlist-count")
+	if err != nil {
+		return
+	}
+	live := map[int64]bool{p.curEntry: true}
+	for i := int64(0); i < n; i++ {
+		if id, err := p.m.getInt("playlist/" + strconv.FormatInt(i, 10) + "/id"); err == nil {
+			live[id] = true
+		}
+	}
+	for id := range p.entries {
+		if !live[id] {
+			delete(p.entries, id)
+		}
+	}
+	for id := range p.starts {
+		if !live[id] {
+			delete(p.starts, id)
+		}
+	}
+}
+
+// Entries is how many playlist entries are mapped (for tests: it stays small however often SetNext runs).
+func (p *Player) Entries() int {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	return len(p.entries) + len(p.starts)
+}
+
 func (p *Player) appendNextLocked(next *Entry) error {
 	if next == nil {
 		return nil
@@ -290,8 +331,7 @@ func (p *Player) SetNext(next *Entry) error {
 	if err := p.m.command("playlist-clear"); err != nil {
 		return err
 	}
-	// mappings of removed entries are left: a removed entry never starts, and if mpv had already moved on to it,
-	// its mapping is still needed; each goes at its end-file
+	p.pruneLocked()
 	return p.appendNextLocked(next)
 }
 
@@ -327,11 +367,21 @@ func (p *Player) SetVolume(v float64) error {
 
 // SetRate sets the speed (pitch kept).
 func (p *Player) SetRate(r float64) error {
-	return p.m.setDouble("speed", math.Max(0.25, math.Min(4, r)))
+	return p.with(func() error { return p.m.setDouble("speed", math.Max(0.25, math.Min(4, r))) })
 }
 
-// Stop unloads everything.
-func (p *Player) Stop() error { return p.with(func() error { return p.m.command("stop") }) }
+// Stop unloads everything. Entries mpv may still announce afterwards (one it had already moved on to) map to
+// no uid, so the owner ignores them.
+func (p *Player) Stop() error {
+	return p.with(func() error {
+		p.mu.Lock()
+		defer p.mu.Unlock()
+		err := p.m.command("stop")
+		clear(p.entries)
+		clear(p.starts)
+		return err
+	})
+}
 
 // readPos reads mpv's position of what is heard (time-pos accounts for the audio still buffered in the output).
 func (p *Player) readPos() (float64, bool) {
@@ -354,14 +404,14 @@ func (p *Player) anchor() {
 }
 
 // preciseOffset samples time-pos a few times: mpv updates it in steps, so a single read can be a step behind. The
-// largest (position − wall clock) seen is the freshest.
-func (p *Player) preciseOffset() (float64, bool) {
+// largest (position − rate × wall clock) seen is the freshest.
+func (p *Player) preciseOffset(rate float64) (float64, bool) {
 	best, ok := math.Inf(-1), false
 	for i := 0; i < 8; i++ {
 		t0 := time.Now()
 		pos, good := p.readPos()
 		if good {
-			off := pos - float64(t0.UnixNano())/1e9
+			off := pos - rate*float64(t0.UnixNano())/1e9
 			if off > best {
 				best, ok = off, true
 			}
@@ -371,13 +421,14 @@ func (p *Player) preciseOffset() (float64, bool) {
 	return best, ok
 }
 
-// PreciseOffset is mpv's position minus the wall clock (seconds), from several readings (for measurements).
+// PreciseOffset is mpv's position minus rate × the wall clock (seconds), from several readings (for
+// measurements): mpv's position at time t is offset + rate × t.
 func (p *Player) PreciseOffset() (float64, bool) {
 	if !p.begin() {
 		return 0, false
 	}
 	defer p.calls.Done()
-	return p.preciseOffset()
+	return p.preciseOffset(p.Status().Rate)
 }
 
 // refine re-anchors from a precise reading (while playing) and reports whether it moved more than tolerance.
@@ -387,18 +438,18 @@ func (p *Player) refine(tolerance float64) bool {
 	}
 	defer p.calls.Done()
 	s := p.Status()
-	if !s.Loaded || s.Paused || s.Buffering || s.Rate != 1 {
+	if !s.Loaded || s.Paused || s.Buffering || s.Rate <= 0 {
 		return false
 	}
-	off, ok := p.preciseOffset()
+	off, ok := p.preciseOffset(s.Rate)
 	if !ok {
 		return false
 	}
 	now := time.Now()
-	measured := off + float64(now.UnixNano())/1e9
+	measured := off + s.Rate*float64(now.UnixNano())/1e9
 	p.mu.Lock()
 	defer p.mu.Unlock()
-	if p.st.UID != s.UID || p.st.Paused || p.loading || p.cacheW {
+	if p.st.UID != s.UID || p.st.Paused || p.loading || p.cacheW || p.st.Rate != s.Rate {
 		return false
 	}
 	predicted := p.st.Position + now.Sub(p.st.PositionAt).Seconds()*p.st.Rate
@@ -460,6 +511,7 @@ func (p *Player) loop() {
 			uid := p.entries[e.entry]
 			p.curEntry = e.entry
 			p.loading = true
+			p.opened = false
 			p.pending = nil
 			p.st.UID = uid
 			p.st.Loaded = true
@@ -474,20 +526,39 @@ func (p *Player) loop() {
 			p.loading = false
 			pending := p.pending
 			p.pending = nil
+			first := e.id == evRestart && !p.opened && p.st.Loaded
+			if first {
+				p.opened = true
+			}
+			uid := p.st.UID
 			p.mu.Unlock()
 			if pending != nil {
 				p.m.command("seek", strconv.FormatFloat(*pending, 'f', 3, 64), "absolute+exact")
 			}
 			p.anchor()
 			p.soon()
+			if first {
+				p.emit(Event{Kind: Opened, UID: uid})
+			}
 			p.emit(Event{Kind: Changed})
 		case evEnd:
 			p.mu.Lock()
 			uid := p.entries[e.entry]
 			delete(p.entries, e.entry)
+			delete(p.starts, e.entry)
+			var pos, dur float64
+			if e.entry == p.curEntry {
+				pos, dur = p.st.Position, p.st.Duration
+				if !p.st.Paused && !p.loading && !p.cacheW {
+					pos += time.Since(p.st.PositionAt).Seconds() * p.st.Rate
+				}
+			}
 			p.mu.Unlock()
 			if e.reason == endEOF || e.reason == endError {
-				p.emit(Event{Kind: Ended, UID: uid, EOF: e.reason == endEOF, Err: e.err})
+				if e.reason == endError && e.err == "" {
+					e.err = "error"
+				}
+				p.emit(Event{Kind: Ended, UID: uid, EOF: e.reason == endEOF, Err: e.err, Pos: pos, Duration: dur})
 			}
 		case evIdle:
 			p.mu.Lock()

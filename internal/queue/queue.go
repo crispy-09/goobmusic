@@ -155,8 +155,8 @@ func (q *Queue) Add(songs []subsonic.Song, next bool) int {
 	return at
 }
 
-// InsertAt puts a song at index at (0 to Len). The item playing stays current.
-func (q *Queue) InsertAt(at int, s subsonic.Song) {
+// InsertAt puts a song at index at (0 to Len) and returns its uid. The item playing stays current.
+func (q *Queue) InsertAt(at int, s subsonic.Song) uint64 {
 	at = max(0, min(at, len(q.items)))
 	it := q.wrap([]subsonic.Song{s})
 	q.items = slices.Insert(q.items, at, it...)
@@ -170,6 +170,7 @@ func (q *Queue) InsertAt(at int, s subsonic.Song) {
 		q.current = at
 	}
 	q.changed()
+	return it[0].UID
 }
 
 // Move moves the item at from to index to. The item playing keeps playing.

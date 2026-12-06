@@ -1,6 +1,7 @@
 package core
 
 import (
+	"errors"
 	"time"
 
 	"goobmusic/internal/player"
@@ -15,6 +16,7 @@ func (c *Core) entry(it queue.Item) player.Entry {
 // loadLocked loads the queue's current item into mpv, with what follows it for gapless playback.
 func (c *Core) loadLocked(start float64, paused bool) {
 	it, ok := c.q.Current()
+	c.resumeAt = 0
 	if !ok || c.client == nil {
 		c.expectIdle = true
 		c.loadedUID, c.nextUID = 0, 0
@@ -41,6 +43,12 @@ func (c *Core) loadLocked(start float64, paused bool) {
 	}
 }
 
+// freshLocked: the user (or a consumer) asked for something to play, so earlier failures no longer count.
+func (c *Core) freshLocked() {
+	c.errorsRow, c.failFirst, c.failPos = 0, 0, 0
+	c.problem = ""
+}
+
 // followLocked makes mpv's next entry match the queue's (after any change to the queue, shuffle or repeat).
 func (c *Core) followLocked() {
 	if c.loadedUID == 0 || !c.gapless {
@@ -62,10 +70,19 @@ func (c *Core) followLocked() {
 	}
 }
 
+// errLost: an item that had been playing ended early, or failed, the way a stream cut by the network does.
+const (
+	msgUnplayable = "Couldn't play these songs. The server may be unreachable."
+	msgLost       = "Lost the connection to the server. Press play to try again."
+)
+
 // playerEvent runs on the player's goroutine.
 func (c *Core) playerEvent(e player.Event) {
 	switch e.Kind {
 	case player.Started:
+		if e.UID == 0 {
+			return // an entry from before a stop
+		}
 		c.mu.Lock()
 		if i := c.q.IndexOf(e.UID); i >= 0 {
 			c.q.Jump(i)
@@ -75,41 +92,106 @@ func (c *Core) playerEvent(e player.Event) {
 			}
 			c.followLocked()
 		}
-		c.errorsRow = 0
+		c.playSeq++
 		c.mu.Unlock()
 		c.trackChanged()
-	case player.Ended:
-		if e.Err == "" {
-			return
-		}
+	case player.Opened:
 		c.mu.Lock()
-		c.opts.Logf("couldn't play an item: %s", e.Err)
-		c.errorsRow++
-		if e.UID == c.loadedUID && c.errorsRow < max(3, c.q.Len()) {
-			if n := c.q.NextIndex(); n >= 0 && n != c.q.Index() {
-				c.q.Jump(n)
-				c.loadLocked(0, false)
-			}
+		hadProblem := c.problem != ""
+		if e.UID == c.loadedUID {
+			c.errorsRow, c.failFirst = 0, 0
+			c.problem = ""
+		}
+		if ch := c.openWait[e.UID]; ch != nil {
+			ch <- nil
+			delete(c.openWait, e.UID)
 		}
 		c.mu.Unlock()
-	case player.Idle:
-		c.mu.Lock()
-		if c.expectIdle {
-			c.mu.Unlock()
+		if hadProblem {
 			c.publishState()
-			return
 		}
-		// the queue played to its end: back to its start, paused (as players do)
-		c.loadedUID, c.nextUID = 0, 0
-		if c.q.Len() > 0 {
-			c.q.Jump(0)
-			c.loadLocked(0, true)
-		}
-		c.mu.Unlock()
-		c.trackChanged()
-	case player.Changed:
+	case player.Ended:
+		c.ended(e)
+	case player.Idle, player.Changed:
 		c.publishState()
 	}
+}
+
+// ended handles an item's end: on to the next one (when mpv isn't already playing it gaplessly), back to the
+// start at the end of the queue, or the failure rules.
+func (c *Core) ended(e player.Event) {
+	c.mu.Lock()
+	if ch := c.openWait[e.UID]; ch != nil && e.Err != "" {
+		ch <- errors.New(e.Err)
+		delete(c.openWait, e.UID)
+	}
+	if e.UID == 0 || e.UID != c.loadedUID {
+		c.mu.Unlock()
+		return // an entry that was replaced
+	}
+	it, _ := c.q.Current()
+	dur := e.Duration
+	if dur <= 0 {
+		dur = it.Song.Duration
+	}
+	cutShort := e.Err == "" && dur > 0 && e.Pos > 0 && e.Pos < dur-5
+	switch {
+	case e.Err != "" || cutShort:
+		c.failedLocked(e, cutShort)
+		c.mu.Unlock()
+		c.trackChanged()
+		return
+	case c.nextUID != 0:
+		c.mu.Unlock() // mpv goes on to it by itself
+		return
+	}
+	if f := c.q.Following(); f >= 0 {
+		c.q.Jump(f)
+		c.loadLocked(0, false)
+	} else {
+		// the end of the queue: back to its start, paused (as players do)
+		c.q.Jump(0)
+		c.loadLocked(0, true)
+	}
+	c.mu.Unlock()
+	c.trackChanged()
+}
+
+// failedLocked: the loaded item couldn't be played (or was cut short). A few items in a row are tried; then
+// playback stops on the first of them, paused, at the position it had, with a problem to show. Nothing is retried
+// until the user (or a consumer) asks again.
+func (c *Core) failedLocked(e player.Event, cutShort bool) {
+	c.opts.Logf("couldn't play an item (%s)", map[bool]string{true: "cut short", false: e.Err}[cutShort])
+	if c.failFirst == 0 {
+		c.failFirst = e.UID
+		c.failPos = 0
+		if cutShort || e.Pos > 0 {
+			c.failPos = e.Pos
+		} else if e.UID == c.loadedUID {
+			c.failPos = c.loadStart
+		}
+	}
+	c.errorsRow++
+	n := c.q.NextIndex()
+	if !cutShort && c.errorsRow < min(3, c.q.Len()) && n >= 0 && n != c.q.Index() {
+		c.q.Jump(n)
+		c.loadLocked(0, false)
+		return
+	}
+	// give up: land on the first item that failed, paused, and keep its position for Play
+	if i := c.q.IndexOf(c.failFirst); i >= 0 {
+		c.q.Jump(i)
+	}
+	pos := c.failPos
+	c.loadedUID, c.nextUID = 0, 0
+	c.expectIdle = true
+	c.p.Stop()
+	c.resumeAt = pos
+	c.problem = msgUnplayable
+	if cutShort || e.Pos > 0 {
+		c.problem = msgLost
+	}
+	c.errorsRow, c.failFirst = 0, 0
 }
 
 // --- commands (from the window and from consumers alike) ---
@@ -125,6 +207,8 @@ func (c *Core) PlaySongs(songs []subsonic.Song, start int) error {
 		return errSignedOut
 	}
 	c.q.Set(songs, start)
+	c.queueGen++
+	c.freshLocked()
 	c.loadLocked(0, false)
 	c.mu.Unlock()
 	c.queueChanged()
@@ -133,11 +217,15 @@ func (c *Core) PlaySongs(songs []subsonic.Song, start int) error {
 }
 
 // Enqueue adds songs after the current one (next) or at the end.
-func (c *Core) Enqueue(songs []subsonic.Song, next bool) {
+func (c *Core) Enqueue(songs []subsonic.Song, next bool) error {
 	if len(songs) == 0 {
-		return
+		return nil
 	}
 	c.mu.Lock()
+	if c.client == nil {
+		c.mu.Unlock()
+		return errSignedOut
+	}
 	wasEmpty := c.q.Index() < 0
 	c.q.Add(songs, next)
 	if wasEmpty {
@@ -150,6 +238,7 @@ func (c *Core) Enqueue(songs []subsonic.Song, next bool) {
 	if wasEmpty {
 		c.trackChanged()
 	}
+	return nil
 }
 
 // Play resumes (loading the current item if nothing is loaded).
@@ -157,7 +246,8 @@ func (c *Core) Play() {
 	c.mu.Lock()
 	if c.loadedUID == 0 {
 		if _, ok := c.q.Current(); ok {
-			c.loadLocked(0, false)
+			c.freshLocked()
+			c.loadLocked(c.resumeAt, false)
 			c.mu.Unlock()
 			c.trackChanged()
 			return
@@ -197,6 +287,7 @@ func (c *Core) Next() bool {
 	}
 	paused := c.p.Status().Paused && c.loadedUID != 0
 	c.q.Jump(n)
+	c.freshLocked()
 	c.loadLocked(0, paused)
 	c.lastActive = time.Now()
 	c.mu.Unlock()
@@ -220,6 +311,7 @@ func (c *Core) Previous() {
 		return
 	}
 	c.q.Jump(n)
+	c.freshLocked()
 	c.loadLocked(0, s.Paused && s.Loaded)
 	c.mu.Unlock()
 	c.trackChanged()
@@ -232,6 +324,7 @@ func (c *Core) Seek(pos float64) {
 	loaded := c.loadedUID != 0
 	if !loaded {
 		if _, ok := c.q.Current(); ok {
+			c.freshLocked()
 			c.loadLocked(pos, true)
 			c.mu.Unlock()
 			c.trackChanged()
@@ -246,22 +339,31 @@ func (c *Core) Seek(pos float64) {
 	c.publishState()
 }
 
-// JumpTo plays the queue item at index.
-func (c *Core) JumpTo(index int) bool {
+// errQueueChanged: a queue edit named an item that is no longer in the queue.
+var errQueueChanged = errors.New("The queue has changed")
+
+// JumpTo plays the queue item with this uid.
+func (c *Core) JumpTo(uid uint64) error {
 	c.mu.Lock()
-	if !c.q.Jump(index) {
+	if !c.q.Jump(c.q.IndexOf(uid)) {
 		c.mu.Unlock()
-		return false
+		return errQueueChanged
 	}
+	c.freshLocked()
 	c.loadLocked(0, false)
 	c.mu.Unlock()
 	c.trackChanged()
-	return true
+	return nil
 }
 
-// MoveItem moves a queue item.
-func (c *Core) MoveItem(from, to int) bool {
+// MoveItem moves the item with this uid to index to.
+func (c *Core) MoveItem(uid uint64, to int) error {
 	c.mu.Lock()
+	from := c.q.IndexOf(uid)
+	if from < 0 {
+		c.mu.Unlock()
+		return errQueueChanged
+	}
 	ok := c.q.Move(from, to)
 	if ok {
 		c.followLocked()
@@ -270,19 +372,20 @@ func (c *Core) MoveItem(from, to int) bool {
 	if ok {
 		c.queueChanged()
 	}
-	return ok
+	return nil
 }
 
-// RemoveItem takes an item out of the queue.
-func (c *Core) RemoveItem(index int) bool {
+// RemoveItem takes the item with this uid out of the queue.
+func (c *Core) RemoveItem(uid uint64) error {
 	c.mu.Lock()
-	if _, ok := c.q.At(index); !ok {
+	index := c.q.IndexOf(uid)
+	if index < 0 {
 		c.mu.Unlock()
-		return false
+		return errQueueChanged
 	}
 	cur := c.q.Remove(index)
 	if cur {
-		paused := c.p.Status().Paused
+		paused := c.p.Status().Paused || c.loadedUID == 0
 		c.loadLocked(0, paused)
 	} else {
 		c.followLocked()
@@ -292,17 +395,52 @@ func (c *Core) RemoveItem(index int) bool {
 	if cur {
 		c.trackChanged()
 	}
-	return true
+	return nil
 }
 
-// ClearQueue empties the queue and stops.
-func (c *Core) ClearQueue() {
+// SavedQueue is a queue to put back (the window's undo after Clear).
+type SavedQueue struct {
+	Songs    []subsonic.Song `json:"songs"`
+	Index    int             `json:"index"`
+	Position float64         `json:"position"`
+}
+
+// RestoreQueue puts a saved queue back, paused at its position.
+func (c *Core) RestoreQueue(q SavedQueue) error {
+	if len(q.Songs) == 0 {
+		return nil
+	}
 	c.mu.Lock()
+	if c.client == nil {
+		c.mu.Unlock()
+		return errSignedOut
+	}
+	c.q.SetInOrder(q.Songs, max(0, min(q.Index, len(q.Songs)-1)))
+	c.queueGen++
+	c.freshLocked()
+	c.loadLocked(q.Position, true)
+	c.mu.Unlock()
+	c.queueChanged()
+	c.trackChanged()
+	return nil
+}
+
+// ClearQueue empties the queue and stops. It returns what was there, for an undo.
+func (c *Core) ClearQueue() SavedQueue {
+	np := c.NowPlaying()
+	c.mu.Lock()
+	saved := SavedQueue{Index: max(0, c.q.Index()), Position: np.Position}
+	for _, it := range c.q.Items() {
+		saved.Songs = append(saved.Songs, it.Song)
+	}
 	c.q.Clear()
+	c.queueGen++
+	c.freshLocked()
 	c.loadLocked(0, true)
 	c.mu.Unlock()
 	c.queueChanged()
 	c.trackChanged()
+	return saved
 }
 
 // SetShuffle turns shuffle on or off.

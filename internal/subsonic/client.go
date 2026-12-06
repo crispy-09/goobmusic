@@ -87,8 +87,8 @@ type Client struct {
 	auth Auth
 	http *http.Client
 
-	extOnce sync.Once
-	ext     map[string][]int
+	extMu sync.Mutex
+	ext   map[string][]int
 }
 
 // New makes a client. The HTTP client keeps nothing on disk.
@@ -186,22 +186,35 @@ func (c *Client) call(ctx context.Context, endpoint string, extra url.Values, ou
 // Ping checks the server and the login.
 func (c *Client) Ping(ctx context.Context) error { return c.call(ctx, "ping", nil, nil) }
 
-// Extensions are the server's OpenSubsonic extensions (name → versions); empty for a plain Subsonic server.
+// Extensions are the server's OpenSubsonic extensions (name → versions); empty for a plain Subsonic server. An
+// answer from the server is kept for the session (a plain server's error included); a failed request isn't, so
+// the next call asks again.
 func (c *Client) Extensions(ctx context.Context) map[string][]int {
-	c.extOnce.Do(func() {
-		var r struct {
-			Ext []struct {
-				Name     string `json:"name"`
-				Versions []int  `json:"versions"`
-			} `json:"openSubsonicExtensions"`
+	c.extMu.Lock()
+	defer c.extMu.Unlock()
+	if c.ext != nil {
+		return c.ext
+	}
+	var r struct {
+		Ext []struct {
+			Name     string `json:"name"`
+			Versions []int  `json:"versions"`
+		} `json:"openSubsonicExtensions"`
+	}
+	err := c.call(ctx, "getOpenSubsonicExtensions", nil, &r)
+	var apiErr *Error
+	switch {
+	case err == nil:
+		ext := map[string][]int{}
+		for _, e := range r.Ext {
+			ext[e.Name] = e.Versions
 		}
-		c.ext = map[string][]int{}
-		if c.call(ctx, "getOpenSubsonicExtensions", nil, &r) == nil {
-			for _, e := range r.Ext {
-				c.ext[e.Name] = e.Versions
-			}
-		}
-	})
+		c.ext = ext
+	case errors.As(err, &apiErr) && apiErr.Code >= 0: // a Subsonic error, not HTTP or a broken answer
+		c.ext = map[string][]int{} // the server answered: no extensions
+	default:
+		return map[string][]int{} // not reached: ask again next time
+	}
 	return c.ext
 }
 

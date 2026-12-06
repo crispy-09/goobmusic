@@ -164,7 +164,7 @@ func (m *Music) SetLiked(songID string, on bool) error {
 // --- playing ---
 
 func (m *Music) PlaySongs(songs []subsonic.Song, start int) error { return m.c.PlaySongs(songs, start) }
-func (m *Music) Enqueue(songs []subsonic.Song, next bool)         { m.c.Enqueue(songs, next) }
+func (m *Music) Enqueue(songs []subsonic.Song, next bool) error   { return m.c.Enqueue(songs, next) }
 func (m *Music) Play()                                            { m.c.Play() }
 func (m *Music) Pause()                                           { m.c.Pause() }
 func (m *Music) TogglePlay()                                      { m.c.TogglePlay() }
@@ -173,21 +173,70 @@ func (m *Music) Previous()                                        { m.c.Previous
 func (m *Music) Seek(pos float64)                                 { m.c.Seek(pos) }
 func (m *Music) SetShuffle(on bool)                               { m.c.SetShuffle(on) }
 func (m *Music) SetRepeat(mode string)                            { m.c.SetRepeat(mode) }
-func (m *Music) JumpTo(index int) bool                            { return m.c.JumpTo(index) }
-func (m *Music) MoveItem(from, to int) bool                       { return m.c.MoveItem(from, to) }
-func (m *Music) RemoveItem(index int) bool                        { return m.c.RemoveItem(index) }
-func (m *Music) ClearQueue()                                      { m.c.ClearQueue() }
-func (m *Music) NowPlaying() core.NowPlaying                      { return m.c.NowPlaying() }
-func (m *Music) Queue() core.QueueView                            { return m.c.Queue() }
-func (m *Music) Lyrics() core.LyricsView                          { return m.c.Lyrics() }
-func (m *Music) SourceStatus() core.SourceStatus                  { return m.c.SourceStatus() }
+
+// Queue edits name the item by its uid (QueueView.items[].UID), so an edit can't hit another song when the queue
+// changed meanwhile; they fail with "The queue has changed" when the item is gone.
+func (m *Music) JumpTo(uid uint64) error           { return m.c.JumpTo(uid) }
+func (m *Music) MoveItem(uid uint64, to int) error { return m.c.MoveItem(uid, to) }
+func (m *Music) RemoveItem(uid uint64) error       { return m.c.RemoveItem(uid) }
+
+// ClearQueue empties the queue and returns it, for RestoreQueue (undo).
+func (m *Music) ClearQueue() core.SavedQueue          { return m.c.ClearQueue() }
+func (m *Music) RestoreQueue(q core.SavedQueue) error { return m.c.RestoreQueue(q) }
+func (m *Music) NowPlaying() core.NowPlaying          { return m.c.NowPlaying() }
+func (m *Music) Queue() core.QueueView                { return m.c.Queue() }
+func (m *Music) Lyrics() core.LyricsView              { return m.c.Lyrics() }
+func (m *Music) SourceStatus() core.SourceStatus      { return m.c.SourceStatus() }
 
 // --- cover art, served to the page at /cover/<id>?size=<px> so no URL with the login reaches it ---
 
 type coverCache struct {
-	mu    sync.Mutex
-	items map[string]coverItem
-	bytes int
+	mu       sync.Mutex
+	items    map[string]coverItem
+	bytes    int
+	inflight map[string]*coverFetch // one fetch per cover, however many requests wait for it
+}
+
+type coverFetch struct {
+	done chan struct{}
+	it   coverItem
+	err  error
+}
+
+// fetch returns the cover for k, fetching it once for all concurrent callers.
+func (cc *coverCache) fetch(ctx context.Context, k string, get func(context.Context) (coverItem, error)) (coverItem, error) {
+	if it, ok := cc.get(k); ok {
+		return it, nil
+	}
+	cc.mu.Lock()
+	if cc.inflight == nil {
+		cc.inflight = map[string]*coverFetch{}
+	}
+	f, waiting := cc.inflight[k]
+	if !waiting {
+		f = &coverFetch{done: make(chan struct{})}
+		cc.inflight[k] = f
+	}
+	cc.mu.Unlock()
+	if !waiting {
+		// not tied to the first caller's request: others may still want it if that one goes away
+		fctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
+		f.it, f.err = get(fctx)
+		cancel()
+		if f.err == nil {
+			cc.put(k, f.it)
+		}
+		cc.mu.Lock()
+		delete(cc.inflight, k)
+		cc.mu.Unlock()
+		close(f.done)
+	}
+	select {
+	case <-f.done:
+		return f.it, f.err
+	case <-ctx.Done():
+		return coverItem{}, ctx.Err()
+	}
 }
 
 type coverItem struct {
@@ -215,13 +264,16 @@ func (cc *coverCache) put(k string, it coverItem) {
 	if cc.items == nil {
 		cc.items = map[string]coverItem{}
 	}
+	if old, ok := cc.items[k]; ok {
+		cc.bytes -= len(old.data)
+	}
 	cc.items[k] = it
 	cc.bytes += len(it.data)
-	for cc.bytes > coverCacheBytes {
+	for cc.bytes > coverCacheBytes && len(cc.items) > 1 {
 		var oldK string
 		var old time.Time
 		for k2, v := range cc.items {
-			if oldK == "" || v.used.Before(old) {
+			if k2 != k && (oldK == "" || v.used.Before(old)) {
 				oldK, old = k2, v.used
 			}
 		}
@@ -245,34 +297,28 @@ func coverMiddleware(c *core.Core) application.Middleware {
 				size = 300
 			}
 			key := id + "\n" + strconv.Itoa(size)
-			if it, ok := cache.get(key); ok {
-				w.Header().Set("Content-Type", it.mime)
-				w.Header().Set("Cache-Control", "max-age=3600")
-				w.Write(it.data)
-				return
-			}
 			cl := c.Client()
 			if cl == nil || id == "" {
 				http.NotFound(w, r)
 				return
 			}
-			select {
-			case sem <- struct{}{}:
-			case <-r.Context().Done():
-				return
-			}
-			defer func() { <-sem }()
-			cx, cancel := context.WithTimeout(r.Context(), 20*time.Second)
-			defer cancel()
-			data, mime, err := cl.Cover(cx, id, size)
+			it, err := cache.fetch(r.Context(), key, func(cx context.Context) (coverItem, error) {
+				select {
+				case sem <- struct{}{}:
+				case <-cx.Done():
+					return coverItem{}, cx.Err()
+				}
+				defer func() { <-sem }()
+				data, mime, err := cl.Cover(cx, id, size)
+				return coverItem{data: data, mime: mime, used: time.Now()}, err
+			})
 			if err != nil {
 				http.NotFound(w, r)
 				return
 			}
-			cache.put(key, coverItem{data: data, mime: mime, used: time.Now()})
-			w.Header().Set("Content-Type", mime)
+			w.Header().Set("Content-Type", it.mime)
 			w.Header().Set("Cache-Control", "max-age=3600")
-			w.Write(data)
+			w.Write(it.data)
 		})
 	}
 }

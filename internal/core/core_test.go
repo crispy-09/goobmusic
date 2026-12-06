@@ -70,10 +70,14 @@ type fixture struct {
 	kc  *memKeychain
 }
 
-func setup(t *testing.T) *fixture {
+func setup(t *testing.T) *fixture { return setupWith(t, mockURL, true) }
+
+// setupWith: a core on the server at url, gapless or not.
+func setupWith(t *testing.T, url string, gapless bool) *fixture {
 	t.Helper()
+	mockURL := url
 	kc := &memKeychain{m: map[string][]byte{}}
-	c, err := New(Options{AudioOutput: "null", Volume: 0, Gapless: true, Scrobble: true, Keychain: kc, Seed: 3})
+	c, err := New(Options{AudioOutput: "null", Volume: 0, Gapless: gapless, Scrobble: true, Keychain: kc, Seed: 3})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -338,9 +342,17 @@ paged:
 	}
 	waitState(t, f, 3*time.Second, func(s map[string]any) bool { return trackID(s) == songs[240].ID })
 	// moving and removing items reach the consumer as new revisions
-	rev := f.c.Queue().Revision
-	f.c.MoveItem(242, 241)
-	f.c.RemoveItem(0)
+	q := f.c.Queue()
+	rev := q.Revision
+	if err := f.c.MoveItem(q.Items[242].UID, 241); err != nil {
+		t.Fatal(err)
+	}
+	if err := f.c.RemoveItem(q.Items[0].UID); err != nil {
+		t.Fatal(err)
+	}
+	if err := f.c.RemoveItem(q.Items[0].UID); err == nil {
+		t.Error("removing an item no longer in the queue succeeded")
+	}
 	if q := f.c.Queue(); q.Revision <= rev || q.Index != 239 {
 		t.Errorf("after edits: revision %d, index %d", q.Revision, q.Index)
 	}
@@ -357,14 +369,20 @@ func TestPlayItems(t *testing.T) {
 			map[string]any{"title": "Untitled Hum", "artist": "Instrumental Unit"},
 			map[string]any{"id": "tr-0009", "title": "wrong"},
 		}})
-	if r["type"] != "ok" || r["found"] != 2.0 || r["missing"] != 2.0 || r["pending"] != 0.0 || r["started"] != 1.0 {
+	// playback starts as soon as the start item is found: the others may still be pending
+	if r["type"] != "ok" || r["found"].(float64)+r["missing"].(float64)+r["pending"].(float64) != 4 || r["started"] != 1.0 {
 		t.Fatalf("reply: %v", r)
 	}
-	st := waitState(t, f, 5*time.Second, func(s map[string]any) bool { return trackID(s) == "tr-0002" })
-	if st["playback"] != "paused" || math.Abs(consumerPosition(st)-5.5) > 0.3 || st["shuffle"] != false {
-		t.Errorf("started paused at 5.5 with shuffle off: %v at %.2f", st["playback"], consumerPosition(st))
+	// the reply comes once the start item is open: the state is already settled, not buffering
+	st := f.req(t, map[string]any{"type": "getState"})
+	if trackID(st) != "tr-0002" || st["playback"] != "paused" || math.Abs(consumerPosition(st)-5.5) > 0.3 || st["shuffle"] != false {
+		t.Errorf("at the reply: started paused at 5.5 with shuffle off: %s %v at %.2f", trackID(st), st["playback"], consumerPosition(st))
 	}
-	if q := f.c.Queue(); len(q.Items) != 2 || q.Items[1].Song.ID != "tr-0006" {
+	deadline := time.Now().Add(5 * time.Second)
+	for len(f.c.Queue().Items) < 2 && time.Now().Before(deadline) {
+		time.Sleep(20 * time.Millisecond)
+	}
+	if q := f.c.Queue(); len(q.Items) != 2 || q.Items[1].Song.ID != "tr-0006" || q.Index != 0 {
 		t.Errorf("queue: %+v", q.Items)
 	}
 	// our own ids, start item missing: the next found one begins, at 0
@@ -372,6 +390,10 @@ func TestPlayItems(t *testing.T) {
 		"items": []any{map[string]any{"id": "tr-nope", "title": "Gone"}, map[string]any{"id": "tr-0003", "title": "?"}}})
 	if r["started"] != 1.0 || r["found"] != 1.0 {
 		t.Errorf("fallback: %v", r)
+	}
+	// next at the end of the queue: ok, nothing changes
+	if r := f.req(t, map[string]any{"type": "next"}); r["type"] != "ok" {
+		t.Errorf("next at the end: %v", r)
 	}
 	st = waitState(t, f, 5*time.Second, func(s map[string]any) bool { return trackID(s) == "tr-0003" && s["playback"] == "playing" })
 	if consumerPosition(st) > 2 {

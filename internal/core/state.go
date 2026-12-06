@@ -14,9 +14,12 @@ func Track(s subsonic.Song, duration float64) ms.Track {
 	if duration <= 0 {
 		duration = s.Duration
 	}
-	d := duration
 	t := ms.Track{ID: s.ID, Title: s.Title, Artist: s.Artist, Album: s.Album, AlbumArtist: s.AlbumArtist,
-		Duration: &d, TrackNumber: s.Track, DiscNumber: s.Disc, Year: s.Year}
+		TrackNumber: s.Track, DiscNumber: s.Disc, Year: s.Year}
+	if duration > 0 { // unknown stays null: a consumer must not clamp the position to 0
+		d := duration
+		t.Duration = &d
+	}
 	if s.CoverArt != "" {
 		t.Artwork = &ms.ArtworkRef{ID: s.CoverArt, Mime: "image/jpeg"}
 	}
@@ -48,6 +51,8 @@ type NowPlaying struct {
 	Repeat     string         `json:"repeat"`
 	CanNext    bool           `json:"canNext"`
 	CanPrev    bool           `json:"canPrevious"`
+	// Problem is set while playback is stopped because songs couldn't be played (a short sentence to show).
+	Problem string `json:"problem"`
 }
 
 // NowPlaying is the player's state.
@@ -60,7 +65,7 @@ func (c *Core) NowPlaying() NowPlaying {
 func (c *Core) nowPlayingLocked() NowPlaying {
 	s := c.p.Status()
 	np := NowPlaying{Playback: ms.Stopped, Index: c.q.Index(), Rate: s.Rate, Volume: s.Volume,
-		Shuffle: c.q.Shuffle(), Repeat: c.q.Repeat(), PositionAt: s.PositionAt.UnixMilli()}
+		Shuffle: c.q.Shuffle(), Repeat: c.q.Repeat(), PositionAt: s.PositionAt.UnixMilli(), Problem: c.problem}
 	it, ok := c.q.Current()
 	if !ok {
 		return np
@@ -96,7 +101,7 @@ func (c *Core) nowPlayingLocked() NowPlaying {
 		// an unmoving position: anchor it now. While the file opens, it is where it will start.
 		np.Position = s.PositionNow(time.Now())
 		if !s.Loaded || s.UID != it.UID {
-			np.Position = 0
+			np.Position = c.resumeAt // nothing loaded: where Play will resume
 			if c.loadedUID == it.UID {
 				np.Position = c.loadStart
 			}
@@ -288,7 +293,7 @@ func (c *Core) publishAll() {
 // --- scrobbling ---
 
 type listening struct {
-	uid       uint64
+	seq       uint64 // the play instance (a repeated song is a new one)
 	listened  float64
 	started   time.Time
 	nowSent   bool
@@ -306,8 +311,8 @@ func (c *Core) countListening(dt time.Duration) {
 		c.mu.Unlock()
 		return
 	}
-	if c.listen.uid != it.UID {
-		c.listen = listening{uid: it.UID}
+	if c.listen.seq != c.playSeq {
+		c.listen = listening{seq: c.playSeq}
 	}
 	if !s.Loaded || s.UID != it.UID || s.Paused || s.Buffering {
 		c.mu.Unlock()
