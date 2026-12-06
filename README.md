@@ -1,47 +1,77 @@
 # GoobMusic
 
-A music library and player for a Subsonic/Navidrome server, on macOS, Windows and Linux. It appears on the Touch Bar and the phone by being a **media source** for GoobBar and GoobLink. It is its own player: **no Spotify**, and no following of other apps' playback.
+A music library and player for a Subsonic/Navidrome server, on macOS, Windows and Linux. It appears on the Touch Bar and the phone by being a **media source** for GoobBar and GoobLink (GoobKit's contract, `../GoobKit/contracts/media-source.md`). It is its own player: **no Spotify**, no following of other apps' playback, and **no Touch Bar code**.
 
-**Status: not started.** Today this is the window half of LyricsBar.
+**Status: first milestone built and run on macOS** with a mock server (never a real one): the core, the media source, the window and the signed build. Seen working as a source in GoobBar's preview window. Windows and Linux: the code compiles for both (not linked, not run).
+
+![Now playing, with word-lit synced lyrics (mock server, test data)](docs/screenshots/app-now-playing.png)
+
+![GoobBar's preview showing GoobMusic: lyric line with word lighting](docs/screenshots/goobbar-preview-lyrics.png)
+
+More in `docs/screenshots/` (queue, album page, Shown in, the bar's title card and controls).
+
+## Decisions
+
+- **Playback engine: libmpv**, driven from Go through cgo, on all three systems: every format, gapless. A build needs libmpv (macOS: `brew install mpv`; Linux: `libmpv-dev`; Windows: libmpv's headers and import library).
+- **No Spotify.** **No Touch Bar code**: GoobBar's media plugin draws GoobMusic from the media source.
+- The Go helper for the contract lives in GoobKit (`../GoobKit/go/mediasource`, module `goobkit/mediasource`), used here through a `replace` line in `go.mod`.
 
 ## What exists
 
-In `the legacy LyricsBar checkout/Sources` (documented in that repo's `AGENTS.md`):
+- **`internal/subsonic`**: the Subsonic/OpenSubsonic client: ping, artists, artist, album lists, album, song, playlists, starred, search3, star/unstar, scrobble (now playing and submission), stream URL, cover art, lyrics. Lyrics use OpenSubsonic `getLyricsBySongId` with `enhanced=true` when the server has `songLyrics` v2 (word cues, line ends, offset), else plain `getLyrics`. Token auth (`t`/`s`); URLs with the token are never logged or shown (errors are stripped of them).
+- **`internal/queue`**: play, enqueue (next or last), insert, move, remove, clear, shuffle as an order (the upcoming items; off restores the original order), repeat off/all/one, previous/next/following.
+- **`internal/player`**: libmpv with gapless playback (`gapless-audio`, the next item kept queued in mpv's playlist), exact seeks, volume, rate, and an exact position clock: position at a time (`positionAt`), anchored from mpv's `time-pos` and re-checked against several readings, never a tick. mpv's built-in Lua scripts are off.
+- **`internal/core`**: the player without UI: login (kept in the system keychain), queue and playback together, lyrics (fetched per song, cached), scrobbling, and the media source.
+- **The media source**: id and signing identifier `dev.goob.music`, kind `library`, capabilities `play pause next previous seek queue lyrics artwork playItems shuffle repeat volume rate`. State, queue window and lyrics pushed; artwork scaled to fit 512 KB. `playItems` (hand-over): items from `dev.goob.music` are found by id; otherwise by ISRC/MusicBrainz id, else title (also without bracketed parts such as "(Remastered)") with artist, album and duration as tie-breakers. The start item is looked up first; if it isn't found the next found item starts at 0 (the position is ignored); others still being looked up after a short wait are added when found (`pending`). `notFound` when nothing matches.
+- **`internal/keychain`**: macOS Keychain (Security framework), Linux Secret Service and Windows Credential Manager (`go-keyring`). Stores the server URL, user and a salted token, never the password, under service `dev.goob.music`, account `server-login`.
+- **The app** (Wails v3 from GoobKit's template, Svelte 5, GoobKit components): sign-in; Albums (sort), Artists and artist pages, Playlists, Liked, Search; album and playlist pages (Play, Shuffle, row menu: Play next, Add to queue, Like); Now Playing with artwork and synced lyrics (word lighting when the server has word cues, click a line to seek); Queue (drag or Alt+arrows to reorder, remove, clear); a transport bar on every pane; settings panes Server, Playback (gapless, report plays), Shown in (switch for being a media source, the connected apps, any problem) and General (theme, menu bar icon, open at login); the menu bar panel with the current song and controls. Cover art comes to the page through the app's own `/cover/<id>` route, so no URL with the login reaches the web view.
+- **Tools** (development): `tools/mockserver` (a fake OpenSubsonic library, below), `tools/consumer` (a test consumer, signed like GoobBar), `tools/signin` (stores the mock's login in the keychain as the signed app would, for runs without clicking).
+- **`internal/mocksubsonic`**: the mock server used by the tests and for running the app: 6 artists, 16 albums, 279 generated songs (FLAC, MP3, WAV), word-synced English and Japanese lyrics, line-synced, unsynced and none, a 350-byte title, a 240-track "Gapless Suite" (one continuous signal cut in 2-second tracks), playlists (10, 243 and 0 songs), starred items. Login `test` / `test-password`.
 
-- `Library.swift` (about 1,200 lines): the library window: playlists, albums, artists, liked songs, search.
-- `Subsonic.swift`: the server API. `Offline.swift`: downloads and the on-disk copy of library lists (about 900 songs downloaded on the user's Mac, in `the legacy LyricsBar data folder/songs`).
-- The built-in player (`StreamPlayer` in `main.swift`): two players for crossfade, queue, shuffle, speed, AirPlay (`AirPlay.swift`), scrobbling (`Scrobble.swift`), Discord presence (`Discord.swift`).
-- `SpotifyQueue.swift` and `scripts/library.py`: Spotify login, Connect transfer, starting a queue on another device. **Not carried over**: GoobMusic has no Spotify. (LyricsBar needed it, and a set of compatibility settings, because it was a display for other players.)
-- `scripts/lyricsd.py`: finds lyrics (with word timings) and follows whichever player is running. GoobMusic needs the lyric finding and its own player's clock, not the following of other apps.
-- `PhoneHandoff.swift`: hand-over with the phone through GoobLink (queue both ways, offline lookup, the player reporting itself).
+## Build and run
 
-## What GoobMusic becomes
+Needs Go 1.26+, Node/npm, the Wails CLI v3.1.0 (`go install github.com/wailsapp/wails/v3/cmd/wails3@v3.1.0`), libmpv, and GoobKit checked out next to this folder (`../GoobKit`: the UI package and `go/mediasource`).
 
-- **The app:** library, queue, player and downloads on the shared UI (GoobKit), the same on all three systems.
-- **A core without UI:** server client, download manager, queue and playback, usable by the app and by the lyrics plugin.
-- **A media source** (see the root README): GoobMusic tells the ecosystem what it is playing, its position, queue and lyrics, and takes commands. GoobBar's media plugin shows it on the Touch Bar and GoobLink shows it on the phone and hands music over, with no bar code in GoobMusic itself.
-- **GoobLink hand-over** kept: continuing music on the phone and back, the queue snapshot for when one device is left behind.
+- Tests: `go test ./internal/...` (about 1 minute; mpv's null audio output, never sound).
+- Development build: `wails3 build`, then `GOOBMUSIC_AO=null GOOBMUSIC_KEYCHAIN=memory bin/goobmusic`. `GOOBMUSIC_AO` picks mpv's audio output (`null`: silent); `GOOBMUSIC_KEYCHAIN=memory` keeps the login only while the app runs (an unsigned build changes identity every build, and the system would ask each time whether it may read the saved login). An unsigned build can't be a media source; Shown in says so.
+- Mock server: `go run ./tools/mockserver -addr 127.0.0.1:4533 -data <scratch folder>`; sign in to `http://127.0.0.1:4533` as `test` / `test-password`.
+- **Signed macOS build** (needed to be a media source): `wails3 package`, then `GOOBMUSIC_SIGN_ID="<Goob team signing identity>" scripts/sign-macos.sh`. The script copies libmpv and its ~49 Homebrew libraries into `Contents/Frameworks` (`scripts/bundle_libmpv.py`; about 66 MB), signs them and the app with the identity, hardened runtime, identifier `dev.goob.music` and the entitlement `com.apple.security.application-groups = [<TeamID>.dev.goob]`. The Team ID is read from the identity at signing time and written only to `build/darwin/goob.entitlements`, which git ignores.
+- Linux packages (nfpm) depend on libmpv (`libmpv2`, `mpv-libs`, `mpv`).
 
-## What "fleshed out" could mean (for the user to pick from)
+## What was checked (macOS 27.2.1, Apple M2, mock server only)
 
-- A proper now-playing view: big artwork, lyrics alongside, queue editing by drag.
-- Search across everything, with results as you type.
-- Playlists: create, edit, reorder, smart playlists.
-- Album and artist pages with more than a track list.
-- Downloads: per playlist, automatic for liked songs, storage limits (partly exists).
-- Gapless playback, crossfade, equaliser, ReplayGain.
-- Podcasts and radio (LyricsBar has some podcast handling).
-- A mini player, and media keys on every system.
-- Casting: AirPlay exists on the Mac; Chromecast or DLNA elsewhere.
-- Stats and scrobbling (exists), a listening history.
+- **Tests**, all passing (also with `-race`): queue, keychain (a test account, removed), the mock server, the player (null output: start, clock, gapless advance, seek, pause, end), and the core end to end through a real consumer connection: transport commands, all lyric kinds, the queue window and paging, `playQueueItem` (including `stale`), `playItems` (ids, ISRC, title with a bracket, missing start item, nothing found), artwork, scrobbling, the end of the queue.
+- **Gapless**: mpv's output recorded with `ao=pcm` and compared frame by frame with the source signal. WAV files: 132,300 frames in, 132,300 out, 0 discontinuities. **FLAC streamed from the mock over HTTP**, 5 tracks: 441,000 frames in, 441,000 out, no leading silence, **0 frames differing** (bit-exact).
+- **Position clock**: the position a consumer computes from the state (`position` + elapsed × rate) against mpv's own, over 9 s: worst **12–16 ms**. GoobBar's progress line against that same clock: within **±17 ms** over 8 samples (limited by the bar's 3-decimal fraction, 24 ms on a 24 s song, and the time a dump takes).
+- **As a source, for real**: the signed app (`dev.goob.music`) with GoobBar's host built from `../GoobBar` (copy, signed) in preview mode: GoobMusic listed and connected under its sources; song title card, artwork, lyric line with **word lighting** shown; play/pause, next, previous (restart after 3 s, then the song before) and seek from the bar's controls reached GoobMusic. With `tools/consumer` signed as `dev.goob.bar` (alongside GoobBar's own connection): `getQueue`, `playQueueItem`, `stale`, `playItems` (by id; by title with a missing item), `getArtwork`, `setVolume`. An unsigned program was refused. Shown in listed GoobBar while it was connected.
+- **CPU and memory** (the signed app, window hidden, null output; the web view's own processes not counted): playing **0.8 %** CPU, paused **0.1 %**; footprint **60 MB**.
+- **The window**: every pane driven against the mock (sign-in errors, library panes, pages, menus, lyrics in English and Japanese, seeking from a lyric line, queue drag, settings, the menu bar panel, light and dark, narrow windows, long and Japanese titles).
+- **Windows and Linux: not run.** The pure-Go parts build for both; the cgo player and core compile for both with `zig cc` and libmpv's headers (not linked). The keychain there is `go-keyring`, unrun; the Wails app itself was not built for either.
 
-## First milestone
+## Quirks
 
-1. Decide the playback engine (open question below), since it shapes the core.
-2. The core: connect to the server, list the library, play a song, a queue.
-3. The app on macOS with GoobKit: library, now playing, queue. Compare side by side with LyricsBar's window.
-4. Windows and Linux builds of the same.
-5. Then the features chosen from the list above, one at a time.
+- Homebrew's `mpv.pc` requires keg-only `libarchive`, so on macOS the cgo flags point at `/opt/homebrew` (and `/usr/local`) directly instead of using pkg-config.
+- Under the hardened runtime, a library from another team is refused (hence the bundling), and LuaJIT's JIT gets the process killed (hence mpv's scripts are off).
+- The keychain item is readable without a prompt only by programs signed like the one that saved it (same identifier and certificate). `tools/signin` is signed as `dev.goob.music` for that reason.
+- Linking prints a warning that libmpv was built for a newer macOS than the target (11.0); harmless.
+- Shuffle with "Play" keeps the chosen song first and shuffles the rest.
+- At the end of the queue (repeat off) playback goes back to the first item, paused.
+
+## Not done or not tested
+
+- Real audio output (only `null` and `pcm` were used), AirPlay or output device choice, media keys, ReplayGain, crossfade, downloads/offline, podcasts.
+- A real Subsonic or Navidrome server, servers without token auth (LDAP-backed logins need the password itself), slow or failing networks beyond the mock's errors.
+- The menu bar panel's controls with the signed build; Clear queue, the album sort, volume slider and mute, keyboard-only navigation.
+- Liking albums and artists (only songs).
+- MP3 gapless (encoder delay) was not measured.
+- A Developer ID (release) build and notarisation.
+
+## Open questions
+
+- **Where lyrics live** beyond the server's: LyricsBar's `lyricsd.py` finds lyrics elsewhere. GoobMusic only uses what the server has.
+- **The user's data**: LyricsBar's downloads and settings under `the legacy LyricsBar data folder/`. Migrate, read in place, or start fresh?
+- **Which features** next: downloads, crossfade, ReplayGain, playlists editing, media keys, casting, history.
+- Hand-over matching by title strips bracketed parts, so "Song (Live)" can match the studio "Song" when nothing better exists. Keep or tighten?
 
 ## Android: assessed, parked
 
@@ -50,11 +80,4 @@ The user asked how realistic an Android GoobMusic would be, for better integrati
 - **Realistic:** a basic Subsonic player (browse, play, queue, downloads, lyrics). Android's Media3 library provides playback, the queue, the media session, the notification and offline caching.
 - **What it would buy:** exact hand-over. Both ends would share song ids and real queues, so nothing is matched by name, nothing is left out, and position and queue could stay in step continuously.
 - **The cost:** matching what Symfonium already does well (gapless, Android Auto, casting, transcoding, years of polish) is months of work, and the UI can't be shared with the desktop app.
-- **Recommendation:** keep Symfonium for now. Revisit once GoobMusic exists on the desktop; the server client and queue logic written then would carry over in design if not in code.
-
-## Open questions
-
-- **Playback engine off the Mac:** the web view's audio element (simple, limited formats and no gapless), libmpv or GStreamer driven from Go (every format, gapless, more to package), or keep AVFoundation on the Mac and something else elsewhere (two engines to maintain)?
-- **Where lyrics live:** `lyricsd.py` is Python today. Rewrite in Go inside the core, or keep it as a helper?
-- **The user's data:** downloads and settings are under `the legacy LyricsBar data folder/`. Migrate, or read in place?
-- **Which features** from the list above, and in what order.
+- **Recommendation:** keep Symfonium for now. Revisit now that GoobMusic exists on the desktop; its server client and queue logic would carry over in design if not in code.

@@ -14,8 +14,11 @@ setAccent('pink')
 const isPanel = location.hash === '#panel'
 const root = document.documentElement
 root.dataset.surface = isPanel ? 'panel' : 'window'
-// On macOS the main window's title bar is hidden and the traffic lights sit over the sidebar.
-if (System.IsMac() && !isPanel) root.dataset.titlebar = 'inset'
+// On macOS the main window's title bar is hidden and the traffic lights sit over the sidebar. System.IsMac() can
+// still be unset this early in a packaged build (the sidebar then slid under the traffic lights), so the web view's
+// own user agent decides too.
+const mac = System.IsMac() || /Macintosh/.test(navigator.userAgent)
+if (mac && !isPanel) root.dataset.titlebar = 'inset'
 
 await loadSettings().catch(() => {})
 followThemeSetting()
