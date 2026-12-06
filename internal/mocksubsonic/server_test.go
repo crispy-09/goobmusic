@@ -383,9 +383,15 @@ func TestSearch3(t *testing.T) {
 }
 
 func TestPlaylists(t *testing.T) {
-	pls := objs(obj(ok(t, "getPlaylists")["playlists"])["playlist"])
-	if len(pls) != 4 {
-		t.Fatalf("playlists: %d", len(pls))
+	// the library's own playlists (other tests add more to the shared server: run with -count=3 too)
+	builtIn := 0
+	for _, p := range objs(obj(ok(t, "getPlaylists")["playlists"])["playlist"]) {
+		if id := str(p["id"]); id == "pl-1" || id == "pl-2" || id == "pl-3" || id == "pl-4" {
+			builtIn++
+		}
+	}
+	if builtIn != 4 {
+		t.Fatalf("playlists: %d", builtIn)
 	}
 	mix := obj(ok(t, "getPlaylist", "id", "pl-1")["playlist"])
 	entries := objs(mix["entry"])
