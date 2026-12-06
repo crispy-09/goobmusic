@@ -1,1 +1,12 @@
 .DS_Store
+.task
+.wails
+bin
+frontend/dist
+frontend/node_modules
+frontend/bindings
+
+# Made by every macOS build from build/appicon.icon (actool output differs from run to run)
+build/darwin/Assets.car
+# Written by the signing script (holds the Team ID read from the signing identity)
+build/darwin/goob.entitlements

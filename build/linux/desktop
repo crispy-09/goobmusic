@@ -1,0 +1,13 @@
+[Desktop Entry]
+Version=1.0
+Name=GoobMusic
+Comment=Music library and player for a Subsonic server
+# The Exec line includes %u to pass the URL to the application
+Exec=/usr/local/bin/goobmusic %u
+Terminal=false
+Type=Application
+Icon=goobmusic
+Categories=Utility;
+StartupWMClass=goobmusic
+
+ 

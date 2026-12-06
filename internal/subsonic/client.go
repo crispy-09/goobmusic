@@ -1,0 +1,581 @@
+// Package subsonic is a client for the Subsonic API and its OpenSubsonic extensions (Navidrome and others).
+//
+// Logins use the salted token (t = md5(password + salt)), so the password itself is never kept: only the token
+// and salt are stored, in the system keychain. URLs carry the token: never log or persist them.
+package subsonic
+
+import (
+	"context"
+	"crypto/md5"
+	"crypto/rand"
+	"encoding/hex"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"html"
+	"io"
+	"net/http"
+	"net/url"
+	"strconv"
+	"strings"
+	"sync"
+	"time"
+)
+
+// Auth is a login: the server's base URL, the user, and a salted token.
+type Auth struct {
+	Server string `json:"server"`
+	User   string `json:"user"`
+	Token  string `json:"token"`
+	Salt   string `json:"salt"`
+}
+
+// NewAuth makes a login from a password: a fresh salt and its token. The password isn't kept.
+func NewAuth(server, user, password string) (Auth, error) {
+	srv, err := NormalizeServer(server)
+	if err != nil {
+		return Auth{}, err
+	}
+	b := make([]byte, 8)
+	rand.Read(b)
+	salt := hex.EncodeToString(b)
+	sum := md5.Sum([]byte(password + salt))
+	return Auth{Server: srv, User: strings.TrimSpace(user), Token: hex.EncodeToString(sum[:]), Salt: salt}, nil
+}
+
+// NormalizeServer trims the address, adds https:// when no scheme is given and drops trailing slashes.
+func NormalizeServer(s string) (string, error) {
+	s = strings.TrimSpace(s)
+	for strings.HasSuffix(s, "/") {
+		s = strings.TrimSuffix(s, "/")
+	}
+	if s == "" {
+		return "", errors.New("Enter the server's address")
+	}
+	if !strings.Contains(s, "://") {
+		s = "https://" + s
+	}
+	u, err := url.Parse(s)
+	if err != nil || (u.Scheme != "http" && u.Scheme != "https") || u.Host == "" {
+		return "", errors.New("That isn't a server address")
+	}
+	return s, nil
+}
+
+// Error is an error the server answered with.
+type Error struct {
+	Code    int
+	Message string
+}
+
+func (e *Error) Error() string { return e.Message }
+
+// IsAuth reports whether err is the server refusing the login.
+func IsAuth(err error) bool {
+	var e *Error
+	return errors.As(err, &e) && (e.Code == 40 || e.Code == 41 || e.Code == 44)
+}
+
+const (
+	apiVersion = "1.16.1"
+	clientName = "GoobMusic"
+	userAgent  = "GoobMusic/0.1"
+)
+
+// Client talks to one server with one login. Safe for concurrent use.
+type Client struct {
+	auth Auth
+	http *http.Client
+
+	extOnce sync.Once
+	ext     map[string][]int
+}
+
+// New makes a client. The HTTP client keeps nothing on disk.
+func New(a Auth) *Client {
+	return &Client{auth: a, http: &http.Client{Timeout: 30 * time.Second}}
+}
+
+// Auth is the client's login.
+func (c *Client) Auth() Auth { return c.auth }
+
+func (c *Client) params(extra url.Values) url.Values {
+	q := url.Values{}
+	q.Set("u", c.auth.User)
+	q.Set("t", c.auth.Token)
+	q.Set("s", c.auth.Salt)
+	q.Set("v", apiVersion)
+	q.Set("c", clientName)
+	for k, vs := range extra {
+		q[k] = vs
+	}
+	return q
+}
+
+// URL is an endpoint's URL with the login (it carries the token: don't log or keep it).
+func (c *Client) URL(endpoint string, extra url.Values) string {
+	return c.auth.Server + "/rest/" + endpoint + "?" + c.params(extra).Encode()
+}
+
+// StreamURL is the URL mpv plays a song from (it carries the token).
+func (c *Client) StreamURL(id string) string {
+	return c.URL("stream", url.Values{"id": {id}})
+}
+
+// call runs an endpoint and decodes `subsonic-response` into out (which may be nil).
+func (c *Client) call(ctx context.Context, endpoint string, extra url.Values, out any) error {
+	q := c.params(extra)
+	q.Set("f", "json")
+	var req *http.Request
+	var err error
+	if len(extra) > 20 || len(q.Encode()) > 1500 { // long id lists don't fit a URL
+		req, err = http.NewRequestWithContext(ctx, http.MethodPost, c.auth.Server+"/rest/"+endpoint, strings.NewReader(q.Encode()))
+		if err == nil {
+			req.Header.Set("Content-Type", "application/x-www-form-urlencoded")
+		}
+	} else {
+		req, err = http.NewRequestWithContext(ctx, http.MethodGet, c.auth.Server+"/rest/"+endpoint+"?"+q.Encode(), nil)
+	}
+	if err != nil {
+		return err
+	}
+	req.Header.Set("User-Agent", userAgent)
+	resp, err := c.http.Do(req)
+	if err != nil {
+		// the URL in a *url.Error carries the token: keep only the cause
+		var ue *url.Error
+		if errors.As(err, &ue) {
+			return fmt.Errorf("couldn't reach the server: %w", ue.Err)
+		}
+		return err
+	}
+	defer resp.Body.Close()
+	if resp.StatusCode != http.StatusOK {
+		return &Error{Code: -resp.StatusCode, Message: fmt.Sprintf("The server answered HTTP %d", resp.StatusCode)}
+	}
+	body, err := io.ReadAll(io.LimitReader(resp.Body, 64<<20))
+	if err != nil {
+		return err
+	}
+	var env struct {
+		R json.RawMessage `json:"subsonic-response"`
+	}
+	if json.Unmarshal(body, &env) != nil || env.R == nil {
+		return &Error{Code: -1, Message: "That doesn't look like a Subsonic server"}
+	}
+	var head struct {
+		Status string `json:"status"`
+		Error  *struct {
+			Code    int    `json:"code"`
+			Message string `json:"message"`
+		} `json:"error"`
+	}
+	json.Unmarshal(env.R, &head)
+	if head.Status != "ok" {
+		if head.Error != nil {
+			return &Error{Code: head.Error.Code, Message: head.Error.Message}
+		}
+		return &Error{Code: -1, Message: "The server refused the request"}
+	}
+	if out != nil {
+		return json.Unmarshal(env.R, out)
+	}
+	return nil
+}
+
+// Ping checks the server and the login.
+func (c *Client) Ping(ctx context.Context) error { return c.call(ctx, "ping", nil, nil) }
+
+// Extensions are the server's OpenSubsonic extensions (name → versions); empty for a plain Subsonic server.
+func (c *Client) Extensions(ctx context.Context) map[string][]int {
+	c.extOnce.Do(func() {
+		var r struct {
+			Ext []struct {
+				Name     string `json:"name"`
+				Versions []int  `json:"versions"`
+			} `json:"openSubsonicExtensions"`
+		}
+		c.ext = map[string][]int{}
+		if c.call(ctx, "getOpenSubsonicExtensions", nil, &r) == nil {
+			for _, e := range r.Ext {
+				c.ext[e.Name] = e.Versions
+			}
+		}
+	})
+	return c.ext
+}
+
+// --- the library ---
+
+// Song is a track.
+type Song struct {
+	ID          string   `json:"id"`
+	Title       string   `json:"title"`
+	Artist      string   `json:"artist"`
+	ArtistID    string   `json:"artistId"`
+	Album       string   `json:"album"`
+	AlbumID     string   `json:"albumId"`
+	AlbumArtist string   `json:"albumArtist"`
+	Duration    float64  `json:"duration"`
+	Track       int      `json:"track"`
+	Disc        int      `json:"discNumber"`
+	Year        int      `json:"year"`
+	Genre       string   `json:"genre"`
+	CoverArt    string   `json:"coverArt"`
+	Suffix      string   `json:"suffix"`
+	ContentType string   `json:"contentType"`
+	Starred     bool     `json:"starred"`
+	ISRC        []string `json:"isrc"`
+	MBID        string   `json:"musicBrainzId"`
+}
+
+// Album is an album.
+type Album struct {
+	ID        string  `json:"id"`
+	Name      string  `json:"name"`
+	Artist    string  `json:"artist"`
+	ArtistID  string  `json:"artistId"`
+	CoverArt  string  `json:"coverArt"`
+	SongCount int     `json:"songCount"`
+	Duration  float64 `json:"duration"`
+	Year      int     `json:"year"`
+	Genre     string  `json:"genre"`
+	Starred   bool    `json:"starred"`
+}
+
+// Artist is an artist.
+type Artist struct {
+	ID         string `json:"id"`
+	Name       string `json:"name"`
+	AlbumCount int    `json:"albumCount"`
+	CoverArt   string `json:"coverArt"`
+	Starred    bool   `json:"starred"`
+}
+
+// Playlist is a playlist.
+type Playlist struct {
+	ID        string  `json:"id"`
+	Name      string  `json:"name"`
+	SongCount int     `json:"songCount"`
+	Duration  float64 `json:"duration"`
+	CoverArt  string  `json:"coverArt"`
+	Owner     string  `json:"owner"`
+}
+
+// raw shapes: `starred` is a date on the wire; isrc may be a string on older servers.
+type rawSong struct {
+	ID          string          `json:"id"`
+	Title       string          `json:"title"`
+	Artist      string          `json:"artist"`
+	ArtistID    string          `json:"artistId"`
+	Album       string          `json:"album"`
+	AlbumID     string          `json:"albumId"`
+	AlbumArtist string          `json:"displayAlbumArtist"`
+	Duration    float64         `json:"duration"`
+	Track       int             `json:"track"`
+	Disc        int             `json:"discNumber"`
+	Year        int             `json:"year"`
+	Genre       string          `json:"genre"`
+	CoverArt    string          `json:"coverArt"`
+	Suffix      string          `json:"suffix"`
+	ContentType string          `json:"contentType"`
+	Starred     string          `json:"starred"`
+	ISRC        json.RawMessage `json:"isrc"`
+	MBID        string          `json:"musicBrainzId"`
+}
+
+func (r rawSong) song() Song {
+	s := Song{ID: r.ID, Title: txt(r.Title), Artist: txt(r.Artist), ArtistID: r.ArtistID, Album: txt(r.Album),
+		AlbumID: r.AlbumID, AlbumArtist: txt(r.AlbumArtist), Duration: r.Duration, Track: r.Track, Disc: r.Disc,
+		Year: r.Year, Genre: txt(r.Genre), CoverArt: r.CoverArt, Suffix: r.Suffix, ContentType: r.ContentType,
+		Starred: r.Starred != "", MBID: r.MBID}
+	var list []string
+	var one string
+	if json.Unmarshal(r.ISRC, &list) == nil {
+		s.ISRC = list
+	} else if json.Unmarshal(r.ISRC, &one) == nil && one != "" {
+		s.ISRC = []string{one}
+	}
+	return s
+}
+
+func songs(r []rawSong) []Song {
+	out := make([]Song, len(r))
+	for i, s := range r {
+		out[i] = s.song()
+	}
+	return out
+}
+
+type rawAlbum struct {
+	ID        string  `json:"id"`
+	Name      string  `json:"name"`
+	Title     string  `json:"title"`
+	Artist    string  `json:"artist"`
+	ArtistID  string  `json:"artistId"`
+	CoverArt  string  `json:"coverArt"`
+	SongCount int     `json:"songCount"`
+	Duration  float64 `json:"duration"`
+	Year      int     `json:"year"`
+	Genre     string  `json:"genre"`
+	Starred   string  `json:"starred"`
+	Song      []rawSong
+}
+
+func (r rawAlbum) album() Album {
+	name := r.Name
+	if name == "" {
+		name = r.Title
+	}
+	return Album{ID: r.ID, Name: txt(name), Artist: txt(r.Artist), ArtistID: r.ArtistID, CoverArt: r.CoverArt,
+		SongCount: r.SongCount, Duration: r.Duration, Year: r.Year, Genre: txt(r.Genre), Starred: r.Starred != ""}
+}
+
+func albums(r []rawAlbum) []Album {
+	out := make([]Album, len(r))
+	for i, a := range r {
+		out[i] = a.album()
+	}
+	return out
+}
+
+type rawArtist struct {
+	ID         string     `json:"id"`
+	Name       string     `json:"name"`
+	AlbumCount int        `json:"albumCount"`
+	CoverArt   string     `json:"coverArt"`
+	Starred    string     `json:"starred"`
+	Album      []rawAlbum `json:"album"`
+}
+
+func (r rawArtist) artist() Artist {
+	return Artist{ID: r.ID, Name: txt(r.Name), AlbumCount: r.AlbumCount, CoverArt: r.CoverArt, Starred: r.Starred != ""}
+}
+
+func artists(r []rawArtist) []Artist {
+	out := make([]Artist, len(r))
+	for i, a := range r {
+		out[i] = a.artist()
+	}
+	return out
+}
+
+// txt decodes HTML entities some servers leave in tags ("It&#039;s").
+func txt(s string) string {
+	if !strings.Contains(s, "&") {
+		return s
+	}
+	return html.UnescapeString(s)
+}
+
+// Artists lists every artist.
+func (c *Client) Artists(ctx context.Context) ([]Artist, error) {
+	var r struct {
+		Artists struct {
+			Index []struct {
+				Artist []rawArtist `json:"artist"`
+			} `json:"index"`
+		} `json:"artists"`
+	}
+	if err := c.call(ctx, "getArtists", nil, &r); err != nil {
+		return nil, err
+	}
+	var out []Artist
+	for _, ix := range r.Artists.Index {
+		out = append(out, artists(ix.Artist)...)
+	}
+	return out, nil
+}
+
+// Artist is an artist with their albums.
+func (c *Client) Artist(ctx context.Context, id string) (Artist, []Album, error) {
+	var r struct {
+		Artist rawArtist `json:"artist"`
+	}
+	if err := c.call(ctx, "getArtist", url.Values{"id": {id}}, &r); err != nil {
+		return Artist{}, nil, err
+	}
+	return r.Artist.artist(), albums(r.Artist.Album), nil
+}
+
+// AlbumList is one page of albums. kind: alphabeticalByName, alphabeticalByArtist, newest, recent, frequent,
+// random, starred. size is at most 500.
+func (c *Client) AlbumList(ctx context.Context, kind string, size, offset int) ([]Album, error) {
+	var r struct {
+		List struct {
+			Album []rawAlbum `json:"album"`
+		} `json:"albumList2"`
+	}
+	q := url.Values{"type": {kind}, "size": {strconv.Itoa(size)}, "offset": {strconv.Itoa(offset)}}
+	if err := c.call(ctx, "getAlbumList2", q, &r); err != nil {
+		return nil, err
+	}
+	return albums(r.List.Album), nil
+}
+
+// AllAlbums pages through every album (500 at a time, up to 10,000).
+func (c *Client) AllAlbums(ctx context.Context, kind string) ([]Album, error) {
+	var all []Album
+	seen := map[string]bool{}
+	for page := 0; page < 20; page++ {
+		part, err := c.AlbumList(ctx, kind, 500, page*500)
+		if err != nil {
+			return all, err
+		}
+		for _, a := range part {
+			if !seen[a.ID] {
+				seen[a.ID] = true
+				all = append(all, a)
+			}
+		}
+		if len(part) < 500 || kind == "random" {
+			break
+		}
+	}
+	return all, nil
+}
+
+// Album is an album with its songs.
+func (c *Client) Album(ctx context.Context, id string) (Album, []Song, error) {
+	var r struct {
+		Album rawAlbum `json:"album"`
+	}
+	if err := c.call(ctx, "getAlbum", url.Values{"id": {id}}, &r); err != nil {
+		return Album{}, nil, err
+	}
+	return r.Album.album(), songs(r.Album.Song), nil
+}
+
+// Song is one song.
+func (c *Client) Song(ctx context.Context, id string) (Song, error) {
+	var r struct {
+		Song rawSong `json:"song"`
+	}
+	if err := c.call(ctx, "getSong", url.Values{"id": {id}}, &r); err != nil {
+		return Song{}, err
+	}
+	return r.Song.song(), nil
+}
+
+// Playlists lists the playlists.
+func (c *Client) Playlists(ctx context.Context) ([]Playlist, error) {
+	var r struct {
+		Playlists struct {
+			Playlist []Playlist `json:"playlist"`
+		} `json:"playlists"`
+	}
+	if err := c.call(ctx, "getPlaylists", nil, &r); err != nil {
+		return nil, err
+	}
+	for i := range r.Playlists.Playlist {
+		r.Playlists.Playlist[i].Name = txt(r.Playlists.Playlist[i].Name)
+	}
+	return r.Playlists.Playlist, nil
+}
+
+// Playlist is a playlist with its songs (the same song may appear twice).
+func (c *Client) Playlist(ctx context.Context, id string) (Playlist, []Song, error) {
+	var r struct {
+		Playlist struct {
+			Playlist
+			Entry []rawSong `json:"entry"`
+		} `json:"playlist"`
+	}
+	if err := c.call(ctx, "getPlaylist", url.Values{"id": {id}}, &r); err != nil {
+		return Playlist{}, nil, err
+	}
+	p := r.Playlist.Playlist
+	p.Name = txt(p.Name)
+	return p, songs(r.Playlist.Entry), nil
+}
+
+// Starred is what the user has liked.
+type Starred struct {
+	Songs   []Song   `json:"songs"`
+	Albums  []Album  `json:"albums"`
+	Artists []Artist `json:"artists"`
+}
+
+// Starred lists the liked songs, albums and artists.
+func (c *Client) Starred(ctx context.Context) (Starred, error) {
+	var r struct {
+		S struct {
+			Song   []rawSong   `json:"song"`
+			Album  []rawAlbum  `json:"album"`
+			Artist []rawArtist `json:"artist"`
+		} `json:"starred2"`
+	}
+	if err := c.call(ctx, "getStarred2", nil, &r); err != nil {
+		return Starred{}, err
+	}
+	return Starred{Songs: songs(r.S.Song), Albums: albums(r.S.Album), Artists: artists(r.S.Artist)}, nil
+}
+
+// SearchResult holds what search3 found.
+type SearchResult struct {
+	Songs   []Song   `json:"songs"`
+	Albums  []Album  `json:"albums"`
+	Artists []Artist `json:"artists"`
+}
+
+// Search runs search3 with the given counts (and song offset, for paging songs).
+func (c *Client) Search(ctx context.Context, query string, songCount, albumCount, artistCount, songOffset int) (SearchResult, error) {
+	var r struct {
+		S struct {
+			Song   []rawSong   `json:"song"`
+			Album  []rawAlbum  `json:"album"`
+			Artist []rawArtist `json:"artist"`
+		} `json:"searchResult3"`
+	}
+	q := url.Values{"query": {query}, "songCount": {strconv.Itoa(songCount)}, "albumCount": {strconv.Itoa(albumCount)},
+		"artistCount": {strconv.Itoa(artistCount)}, "songOffset": {strconv.Itoa(songOffset)}}
+	if err := c.call(ctx, "search3", q, &r); err != nil {
+		return SearchResult{}, err
+	}
+	return SearchResult{Songs: songs(r.S.Song), Albums: albums(r.S.Album), Artists: artists(r.S.Artist)}, nil
+}
+
+// Star likes songs (or albums with album=true).
+func (c *Client) Star(ctx context.Context, on bool, ids ...string) error {
+	ep := "unstar"
+	if on {
+		ep = "star"
+	}
+	return c.call(ctx, ep, url.Values{"id": ids}, nil)
+}
+
+// Scrobble reports a play: submission false is "now playing", true counts it as played.
+func (c *Client) Scrobble(ctx context.Context, id string, submission bool, at time.Time) error {
+	return c.call(ctx, "scrobble", url.Values{"id": {id}, "submission": {strconv.FormatBool(submission)},
+		"time": {strconv.FormatInt(at.UnixMilli(), 10)}}, nil)
+}
+
+// Cover fetches cover art at size px (0: the server's size).
+func (c *Client) Cover(ctx context.Context, id string, size int) ([]byte, string, error) {
+	q := url.Values{"id": {id}}
+	if size > 0 {
+		q.Set("size", strconv.Itoa(size))
+	}
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, c.URL("getCoverArt", q), nil)
+	if err != nil {
+		return nil, "", err
+	}
+	req.Header.Set("User-Agent", userAgent)
+	resp, err := c.http.Do(req)
+	if err != nil {
+		return nil, "", errors.New("couldn't reach the server")
+	}
+	defer resp.Body.Close()
+	data, err := io.ReadAll(io.LimitReader(resp.Body, 16<<20))
+	if err != nil {
+		return nil, "", err
+	}
+	ct := resp.Header.Get("Content-Type")
+	if resp.StatusCode != http.StatusOK || strings.HasPrefix(ct, "application/json") || strings.HasPrefix(ct, "text/xml") {
+		return nil, "", &Error{Code: 70, Message: "No cover art"}
+	}
+	if ct == "" {
+		ct = http.DetectContentType(data)
+	}
+	return data, ct, nil
+}

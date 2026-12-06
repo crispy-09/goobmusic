@@ -1,0 +1,263 @@
+// Package core is GoobMusic without a UI: the server login, the queue, playback through mpv, lyrics, scrobbling,
+// and the media source that shows all of it to GoobBar and GoobLink. The app (Wails) and the tests drive it.
+package core
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"sync"
+	"time"
+
+	ms "goobkit/mediasource"
+	"goobmusic/internal/keychain"
+	"goobmusic/internal/player"
+	"goobmusic/internal/queue"
+	"goobmusic/internal/subsonic"
+)
+
+// SourceID is GoobMusic's media source id (and its signing identifier on macOS).
+const SourceID = "dev.goob.music"
+
+// Options set up the core.
+type Options struct {
+	AudioOutput string // mpv ao: "" system default, "null" in tests
+	Volume      float64
+	Gapless     bool
+	Scrobble    bool
+	// Keychain stores the login; nil keeps it in memory only (tests).
+	Keychain Keychain
+	// OnChange is called (on its own goroutine, one call at a time) when something the UI shows changed:
+	// "state", "queue", "lyrics", "account", "consumers".
+	OnChange func(what string)
+	Seed     uint64 // shuffle seed for tests; 0 random
+	Logf     func(format string, args ...any)
+}
+
+// Keychain is where the login is kept.
+type Keychain interface {
+	Set(account string, data []byte) error
+	Get(account string) ([]byte, error)
+	Delete(account string) error
+}
+
+// SystemKeychain is the system's credential store.
+type SystemKeychain struct{}
+
+func (SystemKeychain) Set(a string, d []byte) error { return keychain.Set(a, d) }
+func (SystemKeychain) Get(a string) ([]byte, error) { return keychain.Get(a) }
+func (SystemKeychain) Delete(a string) error        { return keychain.Delete(a) }
+
+const loginAccount = "server-login"
+
+// Core is the music core. Its methods are safe from any goroutine.
+type Core struct {
+	opts Options
+	p    *player.Player
+
+	mu         sync.Mutex
+	client     *subsonic.Client
+	q          *queue.Queue
+	nextUID    uint64  // what mpv has queued after the current item
+	loadedUID  uint64  // what mpv is playing (or opening)
+	loadStart  float64 // where loadedUID starts
+	lastActive time.Time
+	errorsRow  int
+	expectIdle bool
+	lyrics     map[string]*subsonic.Lyrics // by song id; nil value: the server has none
+	lyricsFor  uint64                      // the queue uid the published lyrics are for
+	listen     listening
+	scrobble   bool
+	gapless    bool
+
+	src       *ms.Source
+	srcErr    error
+	consumers []ms.ConsumerInfo
+
+	changes chan string
+	quit    chan struct{}
+}
+
+// New starts the core and its player. It reads the stored login, if any.
+func New(o Options) (*Core, error) {
+	if o.Logf == nil {
+		o.Logf = func(string, ...any) {}
+	}
+	c := &Core{opts: o, q: queue.New(o.Seed), lyrics: map[string]*subsonic.Lyrics{}, scrobble: o.Scrobble,
+		gapless: o.Gapless, changes: make(chan string, 64), quit: make(chan struct{})}
+	p, err := player.New(player.Options{AudioOutput: o.AudioOutput, Volume: o.Volume, Gapless: o.Gapless}, c.playerEvent)
+	if err != nil {
+		return nil, err
+	}
+	c.p = p
+	if o.Keychain != nil {
+		if data, err := o.Keychain.Get(loginAccount); err == nil {
+			var a subsonic.Auth
+			if json.Unmarshal(data, &a) == nil && a.Server != "" {
+				c.client = subsonic.New(a)
+			}
+		}
+	}
+	go c.notifier()
+	go c.ticker()
+	return c, nil
+}
+
+// Close stops serving and playing.
+func (c *Core) Close() {
+	select {
+	case <-c.quit:
+		return
+	default:
+	}
+	close(c.quit)
+	c.StopSource()
+	c.p.Close()
+}
+
+func (c *Core) changed(what string) {
+	select {
+	case c.changes <- what:
+	default:
+	}
+}
+
+// notifier passes changes to OnChange one at a time, merging bursts.
+func (c *Core) notifier() {
+	for {
+		select {
+		case <-c.quit:
+			return
+		case w := <-c.changes:
+			pending := map[string]bool{w: true}
+		drain:
+			for {
+				select {
+				case w := <-c.changes:
+					pending[w] = true
+				default:
+					break drain
+				}
+			}
+			for _, k := range []string{"account", "queue", "state", "lyrics", "consumers"} {
+				if pending[k] && c.opts.OnChange != nil {
+					c.opts.OnChange(k)
+				}
+			}
+		}
+	}
+}
+
+// --- account ---
+
+// Account is who is signed in.
+type Account struct {
+	SignedIn bool   `json:"signedIn"`
+	Server   string `json:"server"`
+	User     string `json:"user"`
+}
+
+// Account says who is signed in.
+func (c *Core) Account() Account {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	if c.client == nil {
+		return Account{}
+	}
+	a := c.client.Auth()
+	return Account{SignedIn: true, Server: a.Server, User: a.User}
+}
+
+// SignIn checks the login with the server and keeps it (as a salted token) in the keychain.
+func (c *Core) SignIn(ctx context.Context, server, user, password string) error {
+	if user == "" || password == "" {
+		return errors.New("Enter the user name and password")
+	}
+	a, err := subsonic.NewAuth(server, user, password)
+	if err != nil {
+		return err
+	}
+	cl := subsonic.New(a)
+	if err := cl.Ping(ctx); err != nil {
+		if subsonic.IsAuth(err) {
+			return errors.New("The server didn't accept that user name and password")
+		}
+		return err
+	}
+	if c.opts.Keychain != nil {
+		data, _ := json.Marshal(a)
+		if err := c.opts.Keychain.Set(loginAccount, data); err != nil {
+			return errors.New("Signed in, but the login couldn't be saved in the keychain")
+		}
+	}
+	c.mu.Lock()
+	c.client = cl
+	c.lyrics = map[string]*subsonic.Lyrics{}
+	c.mu.Unlock()
+	c.changed("account")
+	return nil
+}
+
+// SignOut forgets the login, stops playback and empties the queue.
+func (c *Core) SignOut() error {
+	if c.opts.Keychain != nil {
+		if err := c.opts.Keychain.Delete(loginAccount); err != nil {
+			return err
+		}
+	}
+	c.mu.Lock()
+	c.client = nil
+	c.q.Clear()
+	c.expectIdle = true
+	c.loadedUID, c.nextUID = 0, 0
+	c.mu.Unlock()
+	c.p.Stop()
+	c.changed("account")
+	c.changed("queue")
+	c.publishAll()
+	return nil
+}
+
+// Client is the server client, or nil when signed out.
+func (c *Core) Client() *subsonic.Client {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	return c.client
+}
+
+var errSignedOut = errors.New("Not signed in to a server")
+
+func (c *Core) needClient() (*subsonic.Client, error) {
+	if cl := c.Client(); cl != nil {
+		return cl, nil
+	}
+	return nil, errSignedOut
+}
+
+// --- settings that reach the core ---
+
+// SetScrobble turns reporting plays to the server on or off.
+func (c *Core) SetScrobble(on bool) {
+	c.mu.Lock()
+	c.scrobble = on
+	c.mu.Unlock()
+}
+
+// Player is the player (for measurements).
+func (c *Core) Player() *player.Player { return c.p }
+
+// ticker counts listening time for scrobbles.
+func (c *Core) ticker() {
+	t := time.NewTicker(time.Second)
+	defer t.Stop()
+	last := time.Now()
+	for {
+		select {
+		case <-c.quit:
+			return
+		case now := <-t.C:
+			c.countListening(now.Sub(last))
+			last = now
+		}
+	}
+}
