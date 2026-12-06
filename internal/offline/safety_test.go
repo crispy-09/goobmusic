@@ -5,6 +5,7 @@ import (
 	"maps"
 	"net"
 	"net/http"
+	"net/url"
 	"os"
 	"path/filepath"
 	"strings"
@@ -415,5 +416,97 @@ func TestVerifyStopsWhenTheAccountGoes(t *testing.T) {
 			t.Fatalf("%d bad files", bad)
 		}
 		m.SetAccount(e.cl.Auth().Server, e.cl.Auth().User)
+	}
+}
+
+// One "not found" or one empty answer never removes files: only the same answer at later checks, over time; a
+// large removal waits for the user (Remove / Keep); a few songs taken out go at once.
+func TestServerRemovalsAreConfirmed(t *testing.T) {
+	e := newEnv(t, Settings{})
+	ctx := context.Background()
+	ids := []string{"tr-0001", "tr-0002", "tr-0003", "tr-0004", "tr-0005", "tr-0006", "tr-0007", "tr-0008", "tr-0009", "tr-0010"}
+	pl, err := e.cl.CreatePlaylist(ctx, "Removal test", ids...)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := e.cl.Star(ctx, true, ids[:5]...); err != nil {
+		t.Fatal(err)
+	}
+	if err := e.cl.Star(ctx, false, ids[5:]...); err != nil { // the mock likes some songs from the start
+		t.Fatal(err)
+	}
+	e.add(KindPlaylist, pl.ID, true)
+	e.add(KindLiked, "", true)
+	e.wait("the downloads", 30*time.Second, func() bool { return e.allDone(KindPlaylist, pl.ID)() && e.allDone(KindLiked, "")() })
+	allThere := func(when string) {
+		t.Helper()
+		for _, id := range ids {
+			if e.m.File(id) == "" {
+				t.Fatalf("%s: %s was removed", when, id)
+			}
+		}
+	}
+	// the playlist "not found" and Liked answered empty, once: nothing changes; then they are back
+	e.mock.SetPlaylistGone(pl.ID, true)
+	e.cl.Star(ctx, false, ids[:5]...)
+	e.m.Sync(ctx)
+	allThere("one empty answer")
+	e.mock.SetPlaylistGone(pl.ID, false)
+	e.cl.Star(ctx, true, ids[:5]...)
+	e.m.Sync(ctx)
+	if c := e.m.Kept(KindPlaylist, pl.ID); c.Pending != 0 || c.Total != 10 {
+		t.Errorf("after the playlist came back: %+v", c)
+	}
+	// gone at three checks, but within moments: still kept (the answers must span goneAfter)
+	e.mock.SetPlaylistGone(pl.ID, true)
+	for i := 0; i < goneChecks+1; i++ {
+		e.m.Sync(ctx)
+	}
+	allThere("repeated answers within moments")
+	// gone over time: held for the user, who keeps it (it stops following the server)
+	e.m.mu.Lock()
+	e.m.ix.Collections["playlist:"+pl.ID].GoneSince = time.Now().Add(-goneAfter - time.Minute)
+	e.m.mu.Unlock()
+	e.m.Sync(ctx)
+	c := e.m.Kept(KindPlaylist, pl.ID)
+	if c == nil || !c.PendingWhole || c.Pending != 10 {
+		t.Fatalf("a gone playlist isn't held for the user: %+v", c)
+	}
+	allThere("held for the user")
+	e.m.ResolvePending(c.Key, false)
+	if c := e.m.Kept(KindPlaylist, pl.ID); c == nil || c.Keep || c.Pending != 0 {
+		t.Errorf("kept: %+v", c)
+	}
+	allThere("the user kept it")
+	e.mock.SetPlaylistGone(pl.ID, false)
+	e.m.SetKeep(KindPlaylist, pl.ID, true)
+
+	// six of ten songs taken out on the server: held; Remove drops them
+	edit := func(v url.Values) {
+		resp, err := http.Get(e.cl.URL("updatePlaylist", v))
+		if err != nil {
+			t.Fatal(err)
+		}
+		resp.Body.Close()
+	}
+	edit(url.Values{"playlistId": {pl.ID}, "songIndexToRemove": {"0", "1", "2", "3", "4", "5"}})
+	e.m.Sync(ctx)
+	c = e.m.Kept(KindPlaylist, pl.ID)
+	if c.Pending != 6 || c.PendingWhole {
+		t.Fatalf("six removals: %+v", c)
+	}
+	allThere("six removals held")
+	e.m.ResolvePending(c.Key, true)
+	for i, id := range ids {
+		kept := e.m.File(id) != ""
+		if want := i >= 6 || i < 5; kept != want { // the first five are still liked
+			t.Errorf("%s kept %v", id, kept)
+		}
+	}
+	// one more taken out: goes at once
+	edit(url.Values{"playlistId": {pl.ID}, "songIndexToRemove": {"0"}})
+	e.m.Sync(ctx)
+	if c := e.m.Kept(KindPlaylist, pl.ID); c.Pending != 0 || c.Total != 3 || e.m.File("tr-0007") != "" {
+		t.Errorf("a single removal: %+v", c)
 	}
 }

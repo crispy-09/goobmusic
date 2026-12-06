@@ -333,8 +333,15 @@ func TestRemovedSong(t *testing.T) {
 	e.wait("the songs", 10*time.Second, func() bool { return e.m.File("tr-0030") != "" && e.m.File("tr-0031") != "" })
 	e.mock.RemoveSong("tr-0030")
 	e.mock.RemoveSong("tr-0031")
-	if err := e.m.Sync(context.Background()); err != nil {
-		t.Fatal(err)
+	goneAfter = 0
+	defer func() { goneAfter = 12 * time.Hour }()
+	for i := 0; i < goneChecks; i++ {
+		if i > 0 && e.m.File("tr-0030") == "" {
+			t.Fatalf("dropped after %d answers", i)
+		}
+		if err := e.m.Sync(context.Background()); err != nil {
+			t.Fatal(err)
+		}
 	}
 	if e.m.File("tr-0030") != "" {
 		t.Error("a song gone from the server is still kept (kept in step)")

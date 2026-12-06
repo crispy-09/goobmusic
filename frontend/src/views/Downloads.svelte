@@ -63,6 +63,11 @@
       { label: 'Remove download', icon: Trash2, danger: true, onSelect: () => downloads.remove(c.kind, c.id) },
     ]
   })
+  function pendingText(c) {
+    const name = c.name || kindName[c.kind]
+    if (c.pendingWhole) return `“${name}” is no longer on the server. Remove its ${plural(c.pending, 'downloaded song')}, or keep them (it stops following the server)?`
+    return `${plural(c.pending, 'song')} of “${name}” ${c.pending === 1 ? 'is' : 'are'} no longer on the server. Remove ${c.pending === 1 ? 'it' : 'them'} from this computer, or keep ${c.pending === 1 ? 'it' : 'them'}?`
+  }
   const rate = (a) => (a.rate > 0 ? ` · ${bytes(a.rate)}/s` : '')
 </script>
 
@@ -92,9 +97,20 @@
       </div>
       {#if st.moving}
         <Notice>Moving the downloads to the new folder…</Notice>
-      {:else if problemText() && (st.waiting || st.problem === 'move')}
+      {:else if problemText() && (st.waiting || ['move', 'unavailable', 'newer', 'folder'].includes(st.problem))}
         <Notice tone={st.problem === 'offline' ? 'info' : 'warning'}>{problemText()}</Notice>
       {/if}
+
+      {#each cols.filter((c) => c.pending) as c (c.key)}
+        <!-- songs the server no longer lists, a large share: kept until the user says (offline.ResolvePending) -->
+        <div class="pending">
+          <Notice tone="warning">{pendingText(c)}</Notice>
+          <div class="pending-actions">
+            <Button size="sm" variant="danger" onclick={() => downloads.resolve(c.key, true)}>Remove</Button>
+            <Button size="sm" onclick={() => downloads.resolve(c.key, false)}>Keep</Button>
+          </div>
+        </div>
+      {/each}
 
       {#if st.active.length}
         <section>
@@ -142,7 +158,7 @@
             </div>
           {/each}
         </section>
-      {:else}
+      {:else if !['unavailable', 'newer', 'folder'].includes(st.problem)}
         <Empty icon={ArrowDownToLine} title="Nothing downloaded yet" text="Download an album or playlist with the button on its page, your liked songs from Liked, or a song from its menu. Downloaded music plays without the server." />
       {/if}
     {/if}
@@ -154,6 +170,8 @@
   .view { height: 100%; container-type: inline-size; }
   .body { padding: 0 var(--content-pad, var(--space-7)) var(--space-8); display: flex; flex-direction: column; gap: var(--space-6); max-width: 860px; }
   .usage { max-width: 520px; }
+  .pending { display: flex; flex-direction: column; gap: var(--space-2); }
+  .pending-actions { display: flex; gap: var(--space-3); }
   section { display: flex; flex-direction: column; gap: var(--space-1); }
   h2 { margin: 0 0 var(--space-3); font-size: var(--text-lg); font-weight: var(--weight-semibold); }
   .row { display: flex; align-items: center; gap: var(--space-5); padding: var(--space-3) var(--space-3); border-radius: var(--radius-md); min-height: 56px; }

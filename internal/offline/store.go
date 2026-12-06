@@ -60,6 +60,16 @@ type Collection struct {
 	Paused bool      `json:"paused,omitempty"`
 	Added  time.Time `json:"added"`
 	Synced time.Time `json:"synced"`
+	// GoneSeen counts the checks in a row at which the server said this collection is gone (or answered it empty),
+	// since GoneSince. Nothing is removed on such answers until they repeat (goneChecks, over goneAfter).
+	GoneSeen  int       `json:"goneSeen,omitempty"`
+	GoneSince time.Time `json:"goneSince,omitempty"`
+	// Pending: songs the server no longer lists that are kept until the user says (Remove or Keep), because they
+	// are a large share of the collection; PendingWhole: the collection itself is gone from the server.
+	Pending      []string `json:"pending,omitempty"`
+	PendingWhole bool     `json:"pendingWhole,omitempty"`
+	// Retain: songs the user chose to keep although the server no longer lists them here.
+	Retain []string `json:"retain,omitempty"`
 }
 
 // Key names a collection: "album:<id>", "playlist:<id>", "liked:", "song:<id>".

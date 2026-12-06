@@ -789,14 +789,50 @@ func (m *Manager) Sync(ctx context.Context) error {
 			return nil
 		}
 		c := m.ix.Collections[old.Key()]
+		empty := c != nil && err == nil && len(fresh.SongIDs) == 0 && len(c.SongIDs) > 0
 		switch {
 		case c == nil:
-		case gone && c.Keep:
-			delete(m.ix.Collections, c.Key())
-			m.ix.Order = slices.DeleteFunc(m.ix.Order, func(k string) bool { return k == c.Key() })
+		case (gone || empty) && c.Keep:
+			// the server says it is gone, or answers it empty: believed only when it says so again at later
+			// checks, and then a large collection waits for the user
+			if c.GoneSeen == 0 {
+				c.GoneSince = time.Now()
+			}
+			c.GoneSeen++
+			if c.GoneSeen >= goneChecks && time.Since(c.GoneSince) >= goneAfter {
+				if large(len(unique(c.SongIDs)), len(unique(c.SongIDs))) {
+					c.Pending, c.PendingWhole = unique(c.SongIDs), true
+				} else {
+					delete(m.ix.Collections, c.Key())
+					m.ix.Order = slices.DeleteFunc(m.ix.Order, func(k string) bool { return k == c.Key() })
+				}
+			}
+			m.saveLaterLocked()
 		case gone:
 		case c.Keep:
-			c.SongIDs = fresh.SongIDs
+			c.GoneSeen, c.GoneSince, c.PendingWhole = 0, time.Time{}, false
+			ids := fresh.SongIDs
+			in := map[string]bool{}
+			for _, id := range ids {
+				in[id] = true
+			}
+			var removed []string
+			for _, id := range unique(c.SongIDs) {
+				if !in[id] && !slices.Contains(c.Retain, id) {
+					removed = append(removed, id)
+				}
+			}
+			c.Pending = nil
+			if large(len(removed), len(unique(c.SongIDs))) {
+				c.Pending = removed // kept until the user says
+				ids = append(slices.Clone(ids), removed...)
+			}
+			for _, id := range c.Retain {
+				if !in[id] {
+					ids = append(ids, id)
+				}
+			}
+			c.SongIDs = ids
 			c.Name, c.Artist, c.ArtistID, c.Owner, c.Year = fresh.Name, fresh.Artist, fresh.ArtistID, fresh.Owner, fresh.Year
 			if fresh.CoverArt != c.CoverArt {
 				c.CoverArt = fresh.CoverArt
@@ -828,6 +864,63 @@ func (m *Manager) Sync(ctx context.Context) error {
 	m.changed("offline")
 	m.kick()
 	return firstErr
+}
+
+// goneChecks and goneAfter: a kept collection the server says is gone (or answers empty) is dropped only after
+// it said so at this many checks in a row, over at least this long.
+var (
+	goneChecks = 3
+	goneAfter  = 12 * time.Hour
+)
+
+// large: removing n of total songs is more than a few and more than a fifth, so the user is asked first.
+func large(n, total int) bool { return n > 3 && n*5 > total }
+
+func unique(ids []string) []string {
+	seen := map[string]bool{}
+	out := make([]string, 0, len(ids))
+	for _, id := range ids {
+		if !seen[id] {
+			seen[id] = true
+			out = append(out, id)
+		}
+	}
+	return out
+}
+
+// ResolvePending answers a removal held for the user (key "<kind>:<id>"): remove drops the songs the server no
+// longer lists (or the whole collection when it is gone); else they are kept (a collection gone from the server
+// stops following it, as with Keep downloaded off).
+func (m *Manager) ResolvePending(key string, remove bool) {
+	m.mu.Lock()
+	if m.ix == nil {
+		m.mu.Unlock()
+		return
+	}
+	c := m.ix.Collections[key]
+	if c == nil || len(c.Pending) == 0 {
+		m.mu.Unlock()
+		return
+	}
+	switch {
+	case remove && c.PendingWhole:
+		delete(m.ix.Collections, key)
+		m.ix.Order = slices.DeleteFunc(m.ix.Order, func(k string) bool { return k == key })
+	case remove:
+		c.SongIDs = slices.DeleteFunc(slices.Clone(c.SongIDs), func(id string) bool { return slices.Contains(c.Pending, id) })
+	case c.PendingWhole:
+		c.Keep = false
+		c.GoneSeen, c.GoneSince = 0, time.Time{}
+	default:
+		c.Retain = append(c.Retain, c.Pending...)
+	}
+	if c := m.ix.Collections[key]; c != nil {
+		c.Pending, c.PendingWhole = nil, false
+	}
+	m.collectLocked()
+	m.mu.Unlock()
+	m.changed("offline")
+	m.kick()
 }
 
 // --- scrobbles made offline ---

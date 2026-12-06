@@ -71,6 +71,7 @@ type Server struct {
 	fileFor  map[string]string // a song's file replaced (another file, another size)
 	sizeFor  map[string]int64
 	cutAfter int64 // stream/download answers stop after this many bytes (0: whole)
+	hiddenPl map[string]bool // playlists getPlaylist says are gone (SetPlaylistGone)
 	// streamHook answers stream and download requests instead of the server when it returns true (tests of
 	// broken servers and proxies)
 	streamHook func(w http.ResponseWriter, r *http.Request) bool
@@ -697,7 +698,10 @@ func (s *Server) getPlaylist(_ http.ResponseWriter, r *http.Request) (map[string
 	s.plMu.RLock()
 	defer s.plMu.RUnlock()
 	p := s.lib.playlistByID[id]
-	if p == nil {
+	s.mu.Lock()
+	hidden := s.hiddenPl[id]
+	s.mu.Unlock()
+	if p == nil || hidden {
 		return nil, fail(errNotFound, "Playlist not found")
 	}
 	return map[string]any{"playlist": s.playlistJSON(p, true)}, nil
@@ -1008,6 +1012,17 @@ func (s *Server) converted(file, format, kbps string) (string, string, error) {
 		return "", "", fmt.Errorf("ffmpeg: %v: %s", err, b)
 	}
 	return out, ct, os.Rename(tmp, out)
+}
+
+// SetPlaylistGone makes getPlaylist answer "not found" for a playlist (or answer it again), as a server does
+// for a moment while a library is rescanned or a playlist is re-imported.
+func (s *Server) SetPlaylistGone(id string, gone bool) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.hiddenPl == nil {
+		s.hiddenPl = map[string]bool{}
+	}
+	s.hiddenPl[id] = gone
 }
 
 // SetStreamHook lets a test answer stream and download requests itself: when hook returns true the server adds

@@ -112,6 +112,7 @@ export const downloads = {
   setKeep: (kind, id, on) => Music.SetKeepDownloaded(kind, id, on),
   pause: (key, on) => Music.PauseDownloads(key, on),
   retry: (key = '') => Music.RetryDownloads(key),
+  resolve: (key, remove) => Music.ResolveDownloadRemoval(key, remove),
   removeAll: () => Music.RemoveAllDownloads(),
   check: () => Music.CheckDownloads(),
   stopCheck: () => Music.StopCheckingDownloads(),

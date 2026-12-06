@@ -121,6 +121,14 @@ func (m *Music) RetryDownloads(key string) {
 	}
 }
 
+// ResolveDownloadRemoval answers "these songs are no longer on the server": remove deletes them from the
+// collection (key "<kind>:<id>"), else they are kept.
+func (m *Music) ResolveDownloadRemoval(key string, remove bool) {
+	if o, err := m.offline(); err == nil {
+		o.ResolvePending(key, remove)
+	}
+}
+
 // RemoveAllDownloads deletes every download of the signed-in account.
 func (m *Music) RemoveAllDownloads() {
 	if o, err := m.offline(); err == nil {

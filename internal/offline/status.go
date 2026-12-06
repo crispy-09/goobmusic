@@ -59,6 +59,10 @@ type CollStatus struct {
 	Bytes    int64     `json:"bytes"`  // its downloaded songs' size
 	Added    time.Time `json:"added"`
 	Synced   time.Time `json:"synced"`
+	// Pending: songs the server no longer lists, kept until the user says (ResolvePending); PendingWhole: the
+	// collection itself is gone from the server.
+	Pending      int  `json:"pending"`
+	PendingWhole bool `json:"pendingWhole"`
 }
 
 // Status says what is kept and what is happening.
@@ -105,7 +109,7 @@ func (m *Manager) Status() Status {
 	for _, k := range m.ix.Order {
 		c := m.ix.Collections[k]
 		cs := CollStatus{Kind: c.Kind, ID: c.ID, Key: k, Name: c.Name, Artist: c.Artist, CoverArt: c.CoverArt, Keep: c.Keep,
-			Paused: c.Paused, Total: len(c.SongIDs), Added: c.Added, Synced: c.Synced}
+			Paused: c.Paused, Total: len(c.SongIDs), Added: c.Added, Synced: c.Synced, Pending: len(c.Pending), PendingWhole: c.PendingWhole}
 		seen := map[string]bool{} // a playlist can hold a song twice: one file
 		for _, id := range c.SongIDs {
 			s := m.ix.Songs[id]
