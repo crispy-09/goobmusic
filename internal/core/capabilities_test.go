@@ -8,6 +8,8 @@ import (
 	"math"
 	"os"
 	"path/filepath"
+	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -280,4 +282,90 @@ wait:
 	}
 	f.req(t, map[string]any{"type": "subscribe", "topics": []string{"state"}})
 	waitFor(t, "the analysis to leave", 2*time.Second, func() bool { return !f.c.Player().LevelsOn() })
+}
+
+// Likes made offline belong to the account they were made under: a sign-out keeps them (song ids only), another
+// account never gets them, and they are sent when that account signs in again.
+func TestLikesKeptPerAccount(t *testing.T) {
+	r := newRestartable(t)
+	file := filepath.Join(t.TempDir(), "likes.json")
+	kc := &memKeychain{m: map[string][]byte{}}
+	c, err := New(Options{AudioOutput: "null", Keychain: kc, LikesFile: file, Logf: t.Logf})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer c.Close()
+	ctx := context.Background()
+	if err := c.SignIn(ctx, r.url(), mocksubsonic.User, mocksubsonic.Password); err != nil {
+		t.Fatal(err)
+	}
+	var id string
+	for _, s := range album(t, c, "al-8") {
+		if !r.mock.Starred(s.ID) {
+			id = s.ID
+		}
+	}
+	r.stop()
+	c.CheckServer()
+	if res, err := c.SetLiked(id, true); err != nil || !res.Queued {
+		t.Fatalf("offline like: %v %v", res, err)
+	}
+	if err := c.SignOut(); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := os.Stat(file); err != nil {
+		t.Fatal("signing out dropped the unsent like")
+	}
+	r.start()
+	// another account (the same server under another address counts as another server)
+	other := strings.Replace(r.url(), "127.0.0.1", "localhost", 1)
+	if err := c.SignIn(ctx, other, mocksubsonic.User, mocksubsonic.Password); err != nil {
+		t.Fatal(err)
+	}
+	time.Sleep(time.Second)
+	if r.mock.Starred(id) || c.Likes()[id] || c.PendingLikes() != 0 {
+		t.Fatal("another account got the like")
+	}
+	if err := c.SignIn(ctx, r.url(), mocksubsonic.User, mocksubsonic.Password); err != nil {
+		t.Fatal(err)
+	}
+	waitFor(t, "the kept like to be sent", 10*time.Second, func() bool { return r.mock.Starred(id) && c.PendingLikes() == 0 })
+	waitFor(t, "the likes file to go", 2*time.Second, func() bool { _, err := os.Stat(file); return os.IsNotExist(err) })
+	c.SetLiked(id, false)
+}
+
+// Two flushes at once (two reconnections) send each like once.
+func TestOneLikesFlushAtATime(t *testing.T) {
+	r := newRestartable(t)
+	c, err := New(Options{AudioOutput: "null", Keychain: &memKeychain{m: map[string][]byte{}}, LikesFile: filepath.Join(t.TempDir(), "l.json"), Logf: t.Logf})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer c.Close()
+	ctx := context.Background()
+	if err := c.SignIn(ctx, r.url(), mocksubsonic.User, mocksubsonic.Password); err != nil {
+		t.Fatal(err)
+	}
+	time.Sleep(300 * time.Millisecond) // the sign-in's own flush
+	songs := album(t, c, "al-9")
+	r.stop()
+	c.CheckServer()
+	for _, s := range songs {
+		c.SetLiked(s.ID, !r.mock.Starred(s.ID))
+	}
+	r.start()
+	before := r.mock.Requests("star") + r.mock.Requests("unstar")
+	var wg sync.WaitGroup
+	for i := 0; i < 4; i++ {
+		wg.Add(1)
+		go func() { defer wg.Done(); c.flushLikes(ctx, c.Client()) }()
+	}
+	wg.Wait()
+	c.flushLikes(ctx, c.Client())
+	if n := r.mock.Requests("star") + r.mock.Requests("unstar") - before; n != len(songs) {
+		t.Errorf("%d requests for %d likes", n, len(songs))
+	}
+	for _, s := range songs { // put the mock back
+		c.SetLiked(s.ID, !r.mock.Starred(s.ID))
+	}
 }

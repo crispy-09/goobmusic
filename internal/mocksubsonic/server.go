@@ -70,7 +70,7 @@ type Server struct {
 	gone     map[string]bool   // songs removed from the server
 	fileFor  map[string]string // a song's file replaced (another file, another size)
 	sizeFor  map[string]int64
-	cutAfter int64 // stream/download answers stop after this many bytes (0: whole)
+	cutAfter int64           // stream/download answers stop after this many bytes (0: whole)
 	hiddenPl map[string]bool // playlists getPlaylist says are gone (SetPlaylistGone)
 	// streamHook answers stream and download requests instead of the server when it returns true (tests of
 	// broken servers and proxies)

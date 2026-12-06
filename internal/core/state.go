@@ -375,7 +375,7 @@ func (c *Core) countListening(dt time.Duration) {
 	if submit {
 		go func() {
 			if !online && off != nil {
-				off.QueueScrobble(it.Song.ID, started) // sent when the server answers again
+				off.QueueScrobble(cl.Auth(), it.Song.ID, started) // sent when the server answers again
 				return
 			}
 			ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
@@ -384,8 +384,8 @@ func (c *Core) countListening(dt time.Duration) {
 			c.NetResult(err)
 			if err != nil {
 				c.opts.Logf("scrobble: %v", err)
-				if subsonic.IsUnreachable(err) && off != nil {
-					off.QueueScrobble(it.Song.ID, started)
+				if !subsonic.IsInvalidItem(err) && off != nil { // no answer, the login refused, a 5xx: kept for later
+					off.QueueScrobble(cl.Auth(), it.Song.ID, started)
 				}
 			}
 		}()

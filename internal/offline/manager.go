@@ -80,6 +80,7 @@ type Manager struct {
 	gen       uint64 // bumped when the account or folder changes: jobs of an older generation are dropped
 
 	saveMu   sync.Mutex // one write of the index at a time (taken before mu)
+	flushMu  sync.Mutex // one FlushScrobbles at a time
 	timerMu  sync.Mutex
 	saveT    *time.Timer
 	dirty    bool
@@ -925,11 +926,12 @@ func (m *Manager) ResolvePending(key string, remove bool) {
 
 // --- scrobbles made offline ---
 
-// QueueScrobble keeps a play the server couldn't be told about.
-func (m *Manager) QueueScrobble(id string, at time.Time) {
+// QueueScrobble keeps a play the server couldn't be told about, for the account it was made under (kept only
+// while that account's downloads are open).
+func (m *Manager) QueueScrobble(a subsonic.Auth, id string, at time.Time) {
 	m.mu.Lock()
 	defer m.mu.Unlock()
-	if m.ix == nil {
+	if m.ix == nil || filepath.Base(m.dir) != accountDir(a.Server, a.User) {
 		return
 	}
 	m.ix.Scrobbles = append(m.ix.Scrobbles, Scrobble{ID: id, At: at})
@@ -939,24 +941,35 @@ func (m *Manager) QueueScrobble(id string, at time.Time) {
 	m.saveLaterLocked()
 }
 
-// FlushScrobbles sends the plays kept while offline, oldest first; it stops at the first that can't be sent
-// because the server is unreachable (the rest stay). A play the server refuses is dropped.
+// FlushScrobbles sends the plays kept while offline, oldest first, to the account they were made under: it sends
+// nothing when cl is another account, and stops when the account changes. A play is dropped only when it is sent
+// or the server says it can't ever be (subsonic.IsInvalidItem); any other failure (no answer, the login refused,
+// a 5xx) stops the flush and keeps the rest. One flush runs at a time (a second call returns at once).
 func (m *Manager) FlushScrobbles(ctx context.Context, cl *subsonic.Client) int {
+	if !m.flushMu.TryLock() {
+		return 0
+	}
+	defer m.flushMu.Unlock()
+	a := cl.Auth()
+	mine := accountDir(a.Server, a.User)
 	sent := 0
 	for {
 		m.mu.Lock()
-		if m.ix == nil || len(m.ix.Scrobbles) == 0 {
+		if m.ix == nil || len(m.ix.Scrobbles) == 0 || filepath.Base(m.dir) != mine {
 			m.mu.Unlock()
 			return sent
 		}
 		s := m.ix.Scrobbles[0]
 		m.mu.Unlock()
 		err := cl.Scrobble(ctx, s.ID, true, s.At)
-		if err != nil && (subsonic.IsUnreachable(err) || ctx.Err() != nil) {
+		if err != nil && !subsonic.IsInvalidItem(err) {
+			if ctx.Err() == nil {
+				m.o.Logf("offline: a kept play couldn't be sent (kept for later): %v", err)
+			}
 			return sent
 		}
 		m.mu.Lock()
-		if m.ix != nil && len(m.ix.Scrobbles) > 0 && m.ix.Scrobbles[0] == s {
+		if m.ix != nil && filepath.Base(m.dir) == mine && len(m.ix.Scrobbles) > 0 && m.ix.Scrobbles[0] == s {
 			m.ix.Scrobbles = m.ix.Scrobbles[1:]
 			m.saveLaterLocked()
 		}

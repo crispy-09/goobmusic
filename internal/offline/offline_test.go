@@ -495,8 +495,8 @@ func TestTranscodedDownloads(t *testing.T) {
 func TestScrobblesKeptOffline(t *testing.T) {
 	e := newEnv(t, Settings{})
 	at := time.Now().Add(-time.Hour).Truncate(time.Millisecond)
-	e.m.QueueScrobble("tr-0050", at)
-	e.m.QueueScrobble("tr-0051", at.Add(time.Minute))
+	e.m.QueueScrobble(e.cl.Auth(), "tr-0050", at)
+	e.m.QueueScrobble(e.cl.Auth(), "tr-0051", at.Add(time.Minute))
 	e.m.Close()
 	m := e.manager(Settings{Folder: e.folder}) // kept across a restart
 	e.m = m

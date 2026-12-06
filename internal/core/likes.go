@@ -4,7 +4,9 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"maps"
 	"os"
+	"slices"
 	"time"
 
 	"goobmusic/internal/subsonic"
@@ -15,8 +17,17 @@ import (
 // the server can't be reached the change is kept (in LikesFile, for the account it was made under) and sent when
 // it answers again; the window and consumers show it meanwhile.
 
-// likesFile is what LikesFile holds: likes not yet sent.
+// likesFile is what LikesFile holds: likes not yet sent, per account (song ids only). An account's likes stay
+// there while it is signed out and are sent when it signs in again; they never go to another account.
 type likesFile struct {
+	Accounts []likesAccount `json:"accounts"`
+	// the format before accounts: one account
+	Server  string          `json:"server,omitempty"`
+	User    string          `json:"user,omitempty"`
+	Pending map[string]bool `json:"pending,omitempty"`
+}
+
+type likesAccount struct {
 	Server  string          `json:"server"`
 	User    string          `json:"user"`
 	Pending map[string]bool `json:"pending"`
@@ -135,28 +146,39 @@ func (c *Core) unqueueLike(songID string) {
 	}
 }
 
-// saveLikes writes the likes waiting to be sent (owner-only, atomically), or removes the file when none wait.
+// saveLikes writes the likes waiting to be sent for the account signed in (owner-only, atomically); the other
+// accounts' entries stay. The file goes when no account has any.
 func (c *Core) saveLikes() {
+	c.mu.Lock()
+	if c.client == nil {
+		c.mu.Unlock()
+		return
+	}
+	a := c.client.Auth()
+	pending := maps.Clone(c.pendingLikes)
+	c.mu.Unlock()
+	c.saveLikesFor(a, pending)
+}
+
+// saveLikesFor sets one account's entry in LikesFile.
+func (c *Core) saveLikesFor(a subsonic.Auth, pending map[string]bool) {
 	if c.opts.LikesFile == "" {
 		return
 	}
 	c.likesFileMu.Lock()
 	defer c.likesFileMu.Unlock()
-	c.mu.Lock()
-	var f *likesFile
-	if c.client != nil && len(c.pendingLikes) > 0 {
-		a := c.client.Auth()
-		f = &likesFile{Server: a.Server, User: a.User, Pending: make(map[string]bool, len(c.pendingLikes))}
-		for k, v := range c.pendingLikes {
-			f.Pending[k] = v
-		}
+	f := c.readLikesFileLocked()
+	f.Accounts = slices.DeleteFunc(f.Accounts, func(e likesAccount) bool {
+		return sameAccount(subsonic.Auth{Server: e.Server, User: e.User}, a)
+	})
+	if len(pending) > 0 {
+		f.Accounts = append(f.Accounts, likesAccount{Server: a.Server, User: a.User, Pending: pending})
 	}
-	c.mu.Unlock()
-	if f == nil {
+	if len(f.Accounts) == 0 {
 		os.Remove(c.opts.LikesFile)
 		return
 	}
-	data, err := json.Marshal(f)
+	data, err := json.Marshal(likesFile{Accounts: f.Accounts})
 	if err == nil {
 		err = writeFileAtomic(c.opts.LikesFile, data)
 	}
@@ -165,48 +187,76 @@ func (c *Core) saveLikes() {
 	}
 }
 
-// loadLikes reads the likes waiting to be sent for the account signed in; another account's are dropped.
+// readLikesFileLocked reads LikesFile (the older one-account format too); an unreadable file reads as empty.
+func (c *Core) readLikesFileLocked() likesFile {
+	var f likesFile
+	data, err := os.ReadFile(c.opts.LikesFile)
+	if err != nil || json.Unmarshal(data, &f) != nil {
+		return likesFile{}
+	}
+	if f.Server != "" && len(f.Pending) > 0 {
+		f.Accounts = append(f.Accounts, likesAccount{Server: f.Server, User: f.User, Pending: f.Pending})
+	}
+	f.Server, f.User, f.Pending = "", "", nil
+	return f
+}
+
+// loadLikes reads the likes waiting to be sent for the account signed in (other accounts' stay in the file).
 func (c *Core) loadLikes() {
 	if c.opts.LikesFile == "" {
 		return
 	}
-	c.likesFileMu.Lock()
-	data, err := os.ReadFile(c.opts.LikesFile)
-	c.likesFileMu.Unlock()
-	if err != nil {
+	c.mu.Lock()
+	if c.client == nil {
+		c.mu.Unlock()
 		return
 	}
-	var f likesFile
+	a := c.client.Auth()
+	c.mu.Unlock()
+	c.likesFileMu.Lock()
+	f := c.readLikesFileLocked()
+	c.likesFileMu.Unlock()
+	found := false
 	c.mu.Lock()
-	ok := json.Unmarshal(data, &f) == nil && c.client != nil && sameAccount(c.client.Auth(), subsonic.Auth{Server: f.Server, User: f.User})
-	if ok {
-		for k, v := range f.Pending {
-			c.pendingLikes[k] = v
-			c.likes[k] = v
+	for _, e := range f.Accounts {
+		if c.client != nil && sameAccount(c.client.Auth(), a) && sameAccount(subsonic.Auth{Server: e.Server, User: e.User}, a) {
+			for k, v := range e.Pending {
+				c.pendingLikes[k] = v
+				c.likes[k] = v
+			}
+			found = true
 		}
 	}
 	c.mu.Unlock()
-	if !ok {
-		c.likesFileMu.Lock()
-		os.Remove(c.opts.LikesFile)
-		c.likesFileMu.Unlock()
-		return
+	if found {
+		c.changed("likes")
 	}
-	c.changed("likes")
 }
 
-// forgetLikes drops every like known here (sign-out, another account).
+// forgetLikesLocked drops every like known here (sign-out, another account); the caller keeps the account's
+// unsent ones with saveLikesFor first.
 func (c *Core) forgetLikesLocked() {
 	c.likes = map[string]bool{}
 	c.pendingLikes = map[string]bool{}
 }
 
-// flushLikes sends the likes kept while the server couldn't be reached; it stops at the first the server can't
-// be reached for. One the server refuses is dropped (and the override with it, so the server's state shows).
+// flushLikes sends the likes kept while the server couldn't be reached, to the account they were made under (cl
+// must be the one signed in; it stops when the account changes). A like is dropped only when it is sent or the
+// server says it can't ever be (subsonic.IsInvalidItem: the override goes too, so the server's state shows); any
+// other failure (no answer, the login refused, a 5xx) stops the flush and keeps the rest. One flush runs at a time.
 func (c *Core) flushLikes(ctx context.Context, cl *subsonic.Client) int {
+	if !c.likesFlushMu.TryLock() {
+		return 0
+	}
+	defer c.likesFlushMu.Unlock()
+	a := cl.Auth()
 	sent := 0
 	for {
 		c.mu.Lock()
+		if c.client == nil || !sameAccount(c.client.Auth(), a) {
+			c.mu.Unlock()
+			return sent
+		}
 		var id string
 		var on bool
 		for k, v := range c.pendingLikes {
@@ -218,10 +268,17 @@ func (c *Core) flushLikes(ctx context.Context, cl *subsonic.Client) int {
 			return sent
 		}
 		err := cl.Star(ctx, on, id)
-		if err != nil && (subsonic.IsUnreachable(err) || ctx.Err() != nil) {
+		if err != nil && !subsonic.IsInvalidItem(err) {
+			if ctx.Err() == nil {
+				c.opts.Logf("a kept like couldn't be sent (kept for later): %v", err)
+			}
 			return sent
 		}
 		c.mu.Lock()
+		if c.client == nil || !sameAccount(c.client.Auth(), a) {
+			c.mu.Unlock()
+			return sent
+		}
 		if v, ok := c.pendingLikes[id]; ok && v == on {
 			delete(c.pendingLikes, id)
 			if err != nil {

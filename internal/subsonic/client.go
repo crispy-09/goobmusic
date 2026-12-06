@@ -91,6 +91,14 @@ func IsAuth(err error) bool {
 	return errors.As(err, &e) && (e.Code == 40 || e.Code == 41 || e.Code == 44)
 }
 
+// IsInvalidItem reports whether err is the server saying the request itself can't ever succeed: the thing it
+// names doesn't exist (code 70) or a required parameter is missing (10). Only such an answer drops a queued play
+// or like; a login refused, a 5xx, a proxy's page or no answer keep it for later.
+func IsInvalidItem(err error) bool {
+	var e *Error
+	return errors.As(err, &e) && (e.Code == 70 || e.Code == 10)
+}
+
 // IsNotFound reports whether err is the server saying the thing asked for doesn't exist (code 70).
 func IsNotFound(err error) bool {
 	var e *Error

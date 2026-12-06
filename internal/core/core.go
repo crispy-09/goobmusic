@@ -6,6 +6,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"maps"
 	"strings"
 	"sync"
 	"time"
@@ -99,6 +100,7 @@ type Core struct {
 	likes        map[string]bool // likes changed here, by song id (see likes.go)
 	pendingLikes map[string]bool // of those, the ones waiting for the server
 	likesFileMu  sync.Mutex
+	likesFlushMu sync.Mutex // one flushLikes at a time
 	scrobble     bool
 	gapless      bool
 
@@ -246,7 +248,9 @@ func (c *Core) SignIn(ctx context.Context, server, user, password string) error 
 	c.client = cl
 	c.lyrics = map[string]*subsonic.Lyrics{}
 	other := old != nil && !sameAccount(old.Auth(), a)
-	if other { // another server or user: nothing of the old queue carries over
+	var oldLikes map[string]bool
+	if other { // another server or user: nothing of the old queue carries over; its unsent likes wait for it
+		oldLikes = maps.Clone(c.pendingLikes)
 		c.clearAllLocked()
 		c.forgetLikesLocked()
 	}
@@ -254,7 +258,7 @@ func (c *Core) SignIn(ctx context.Context, server, user, password string) error 
 	if other {
 		c.p.Stop()
 		c.forgetFile()
-		c.saveLikes()
+		c.saveLikesFor(old.Auth(), oldLikes)
 		c.changed("queue")
 		c.publishAll()
 	}
@@ -263,7 +267,7 @@ func (c *Core) SignIn(ctx context.Context, server, user, password string) error 
 	c.loadLikes()
 	c.changed("account")
 	c.restoreSaved()
-	go c.syncDownloads()
+	go c.reconnected() // this account's likes and plays kept from before, then the downloads
 	return nil
 }
 
@@ -303,13 +307,20 @@ func (c *Core) SignOut() error {
 		}
 	}
 	c.mu.Lock()
+	old := c.client
+	var oldLikes map[string]bool
 	c.client = nil
 	c.clearAllLocked()
-	c.forgetLikesLocked() // likes not sent yet go with the login
+	if old != nil {
+		oldLikes = maps.Clone(c.pendingLikes)
+	}
+	c.forgetLikesLocked() // the unsent ones stay in the file for this account's next sign-in
 	c.mu.Unlock()
 	c.p.Stop()
 	c.forgetFile()
-	c.saveLikes()
+	if old != nil {
+		c.saveLikesFor(old.Auth(), oldLikes)
+	}
 	c.offlineAccount() // the downloads stay on disk for the next sign-in
 	c.changed("account")
 	c.changed("queue")

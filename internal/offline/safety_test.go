@@ -5,6 +5,7 @@ import (
 	"maps"
 	"net"
 	"net/http"
+	"net/http/httptest"
 	"net/url"
 	"os"
 	"path/filepath"
@@ -508,5 +509,85 @@ func TestServerRemovalsAreConfirmed(t *testing.T) {
 	e.m.Sync(ctx)
 	if c := e.m.Kept(KindPlaylist, pl.ID); c.Pending != 0 || c.Total != 3 || e.m.File("tr-0007") != "" {
 		t.Errorf("a single removal: %+v", c)
+	}
+}
+
+// Queued plays are dropped only when sent or when the server says the item is invalid; a refused login, a 5xx, a
+// proxy's page or no answer keep them. One flush at a time, and only to the account they were made under.
+func TestQueuedPlaysKept(t *testing.T) {
+	e := newEnv(t, Settings{})
+	var mode atomic.Value
+	mode.Store("")
+	var slow atomic.Bool
+	inner := e.mock.Handler()
+	front := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if strings.Contains(r.URL.Path, "scrobble") {
+			if slow.Load() {
+				time.Sleep(50 * time.Millisecond)
+			}
+			id := r.URL.Query().Get("id")
+			if id == "" {
+				r.ParseForm()
+				id = r.Form.Get("id")
+			}
+			switch m := mode.Load().(string); {
+			case m == "auth":
+				w.Header().Set("Content-Type", "application/json")
+				w.Write([]byte(`{"subsonic-response":{"status":"failed","version":"1.16.1","error":{"code":40,"message":"Wrong username or password"}}}`))
+				return
+			case m == "500":
+				http.Error(w, "oops", http.StatusInternalServerError)
+				return
+			case m == "502":
+				http.Error(w, "bad gateway", http.StatusBadGateway)
+				return
+			case m == "html":
+				w.Header().Set("Content-Type", "text/html")
+				w.Write([]byte("<html>Sign in to the network</html>"))
+				return
+			case m == "missing" && id == "tr-0070":
+				w.Header().Set("Content-Type", "application/json")
+				w.Write([]byte(`{"subsonic-response":{"status":"failed","version":"1.16.1","error":{"code":70,"message":"Song not found"}}}`))
+				return
+			}
+		}
+		inner.ServeHTTP(w, r)
+	}))
+	defer front.Close()
+	auth, _ := subsonic.NewAuth(front.URL, mocksubsonic.User, mocksubsonic.Password)
+	cl := subsonic.New(auth)
+	e.m.SetAccount(auth.Server, auth.User)
+	at := time.Now().Add(-time.Hour).Truncate(time.Millisecond)
+	e.m.QueueScrobble(e.cl.Auth(), "tr-0069", at) // made under another account: not kept here
+	for i, id := range []string{"tr-0070", "tr-0071", "tr-0072"} {
+		e.m.QueueScrobble(auth, id, at.Add(time.Duration(i)*time.Minute))
+	}
+	ctx := context.Background()
+	for _, m := range []string{"auth", "500", "502", "html"} {
+		mode.Store(m)
+		if n := e.m.FlushScrobbles(ctx, cl); n != 0 || e.m.PendingScrobbles() != 3 {
+			t.Errorf("%s: sent %d, %d still pending", m, n, e.m.PendingScrobbles())
+		}
+	}
+	// another account gets nothing
+	other, _ := subsonic.NewAuth(front.URL, "someone-else", "x")
+	mode.Store("")
+	if n := e.m.FlushScrobbles(ctx, subsonic.New(other)); n != 0 || e.m.PendingScrobbles() != 3 {
+		t.Errorf("another account: sent %d", n)
+	}
+	// two flushes at once send each play once; one the server says is invalid is dropped
+	mode.Store("missing")
+	slow.Store(true)
+	before := len(e.mock.Scrobbles())
+	var wg sync.WaitGroup
+	for i := 0; i < 2; i++ {
+		wg.Add(1)
+		go func() { defer wg.Done(); e.m.FlushScrobbles(ctx, cl) }()
+	}
+	wg.Wait()
+	e.m.FlushScrobbles(ctx, cl)
+	got := e.mock.Scrobbles()[before:]
+	if len(got) != 2 || got[0].ID != "tr-0071" || got[1].ID != "tr-0072" || e.m.PendingScrobbles() != 0 {
+		t.Errorf("sent %+v, %d pending", got, e.m.PendingScrobbles())
 	}
 }
