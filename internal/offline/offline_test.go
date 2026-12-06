@@ -521,3 +521,43 @@ func TestMoveFolder(t *testing.T) {
 	})
 	sameFile(t, e.m.File("tr-0060"), e.mock.SongFile("tr-0060"))
 }
+
+// A metered network holds downloads back (keeping the part) apart from the user's Pause, and they go on once the
+// network is unmetered again.
+func TestMeteredHoldsDownloads(t *testing.T) {
+	e := newEnv(t, Settings{})
+	songs := albumSongs(t, e.cl, "al-1")
+	id := songs[3].ID
+	e.mock.SetDownloadRate(200 << 10)
+	defer e.mock.SetDownloadRate(0)
+	e.add(KindSong, id, false)
+	part := filepath.Join(e.m.dir, songPath(id, songs[3].Suffix)) + ".part"
+	e.wait("some bytes", 10*time.Second, func() bool { p, err := os.Stat(part); return err == nil && p.Size() > 50<<10 })
+	e.m.SetMetered(true)
+	e.wait("the hold", 5*time.Second, func() bool { return len(e.m.Status().Active) == 0 })
+	if st := e.m.Status(); !st.Metered || st.Paused || st.Waiting != 1 {
+		t.Fatalf("status while metered: %+v", st)
+	}
+	if p, _ := os.Stat(part); p == nil || p.Size() == 0 {
+		t.Fatal("the hold dropped the part")
+	}
+	// new downloads wait too, and the user's Pause all and Resume all don't undo the hold
+	e.add(KindSong, songs[1].ID, false)
+	e.m.Pause("", true)
+	e.m.Pause("", false)
+	time.Sleep(300 * time.Millisecond)
+	if e.m.File(id) != "" || e.m.File(songs[1].ID) != "" || len(e.m.Status().Active) != 0 {
+		t.Fatal("downloaded while metered")
+	}
+	// and lifting the hold doesn't undo the user's pause
+	e.m.Pause("", true)
+	e.m.SetMetered(false)
+	time.Sleep(300 * time.Millisecond)
+	if st := e.m.Status(); st.Metered || !st.Paused || len(st.Active) != 0 {
+		t.Fatalf("status after the hold, paused by the user: %+v", st)
+	}
+	e.mock.SetDownloadRate(0)
+	e.m.Pause("", false)
+	e.wait("the resume", 10*time.Second, func() bool { return e.m.File(id) != "" && e.m.File(songs[1].ID) != "" })
+	sameFile(t, e.m.File(id), e.mock.SongFile(id))
+}

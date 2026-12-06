@@ -20,6 +20,8 @@ type Status struct {
 	Waiting int  `json:"waiting"`
 	Failed  int  `json:"failed"`
 	Paused  bool `json:"paused"`
+	// Metered: held back because the network is metered (SetMetered), apart from the user's Paused.
+	Metered bool `json:"metered"`
 	// Problem: why nothing downloads now: "offline", "limit", "disk", "folder", "move" or "".
 	Problem string `json:"problem"`
 	Moving  bool   `json:"moving"`
@@ -62,7 +64,7 @@ type CollStatus struct {
 func (m *Manager) Status() Status {
 	m.mu.Lock()
 	defer m.mu.Unlock()
-	st := Status{Folder: m.set.Folder, Limit: m.set.Limit, Free: -1, Paused: m.paused, Problem: m.problem,
+	st := Status{Folder: m.set.Folder, Limit: m.set.Limit, Free: -1, Paused: m.paused, Metered: m.metered, Problem: m.problem,
 		Moving: m.moving, Active: []Active{}, Collections: []CollStatus{}}
 	if f, err := m.o.FreeSpace(m.set.Folder); err == nil && m.set.Folder != "" {
 		st.Free = f

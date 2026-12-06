@@ -33,7 +33,7 @@ const maxTries = 4
 var retryBase = 5 * time.Second
 
 // scheduler starts downloads while there is room for more workers, something to fetch, the server answers, the
-// user hasn't paused and the limit allows it.
+// user hasn't paused, the network isn't held back as metered and the limit allows it.
 func (m *Manager) scheduler() {
 	defer m.wg.Done()
 	tick := time.NewTicker(10 * time.Second)
@@ -71,7 +71,7 @@ func (m *Manager) fill() {
 	if (m.problem == "limit" || m.problem == "disk" || m.problem == "folder" || m.problem == "move") && time.Since(m.problemAt) > time.Minute {
 		m.problem = "" // try again now and then: room may have been made outside the app
 	}
-	if m.paused || m.problem != "" {
+	if m.paused || m.metered || m.problem != "" {
 		return
 	}
 	for len(m.active) < m.o.Workers {
@@ -111,7 +111,7 @@ func (m *Manager) nextLocked() string {
 
 // wantedNowLocked: some collection that isn't paused holds the song (and downloads aren't paused).
 func (m *Manager) wantedNowLocked(id string) bool {
-	if m.paused || m.ix == nil {
+	if m.paused || m.metered || m.ix == nil {
 		return false
 	}
 	for _, c := range m.ix.Collections {

@@ -57,6 +57,7 @@ type Manager struct {
 	failed    map[string]string    // songs given up on until a retry, with why
 	retryAt   map[string]time.Time // transient failures wait until then
 	paused    bool
+	metered   bool   // the network is metered and the user asked to wait for another (SetMetered)
 	problem   string // why nothing downloads now ("", "offline", "limit", "disk", "folder", "move")
 	problemAt time.Time
 	moving    bool
@@ -510,6 +511,27 @@ func (m *Manager) Pause(key string, on bool) {
 				j.paused = true
 				j.cancel()
 			}
+		}
+	}
+	m.mu.Unlock()
+	m.changed("downloads")
+	m.kick()
+}
+
+// SetMetered holds downloads back (on) or lets them go on (off) because of the network: the owner calls it when
+// the user asked to wait for an unmetered network and the network changes. It is a reason of its own, apart from
+// the user's Pause, so neither undoes the other. A held download keeps what it has, as with a pause.
+func (m *Manager) SetMetered(on bool) {
+	m.mu.Lock()
+	if m.metered == on {
+		m.mu.Unlock()
+		return
+	}
+	m.metered = on
+	if on {
+		for _, j := range m.active {
+			j.paused = true
+			j.cancel()
 		}
 	}
 	m.mu.Unlock()
