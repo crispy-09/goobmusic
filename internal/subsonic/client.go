@@ -755,7 +755,8 @@ func (c *Client) OpenDownload(ctx context.Context, id, format string, kbps int, 
 		resp.Body.Close()
 		return nil, &Error{Code: -resp.StatusCode, Message: fmt.Sprintf("The server answered HTTP %d", resp.StatusCode)}
 	}
-	if ct := resp.Header.Get("Content-Type"); strings.HasPrefix(ct, "application/json") || strings.HasPrefix(ct, "text/xml") {
+	ct := strings.ToLower(strings.TrimSpace(resp.Header.Get("Content-Type")))
+	if !audioType(ct) {
 		defer resp.Body.Close()
 		body, _ := io.ReadAll(io.LimitReader(resp.Body, 1<<20))
 		var env struct {
@@ -772,6 +773,15 @@ func (c *Client) OpenDownload(ctx context.Context, id, format string, kbps int, 
 		return nil, &Error{Code: -1, Message: "The server sent no file"}
 	}
 	return resp, nil
+}
+
+// audioType: a Content-Type a song's file may come with (audio, or bytes of no stated kind). Anything else (an
+// error page, a proxy's or captive portal's HTML, JSON) is not the song.
+func audioType(ct string) bool {
+	mt, _, _ := strings.Cut(ct, ";")
+	mt = strings.TrimSpace(mt)
+	return strings.HasPrefix(mt, "audio/") || mt == "application/octet-stream" || mt == "application/ogg" ||
+		mt == "application/x-ogg" || mt == "application/flac" || mt == "application/x-flac"
 }
 
 // downloadHTTP has no overall time limit (a large file takes as long as it takes), only for connecting and for

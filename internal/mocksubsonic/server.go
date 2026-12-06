@@ -10,6 +10,7 @@ import (
 	"net/http"
 	"net/url"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"slices"
 	"strconv"
@@ -66,10 +67,10 @@ type Server struct {
 	plMu sync.RWMutex // guards lib.playlists, lib.playlistByID and their entries (playlists can be edited)
 
 	// test hooks for downloads (guarded by mu)
-	gone       map[string]bool   // songs removed from the server
-	fileFor    map[string]string // a song's file replaced (another file, another size)
-	sizeFor    map[string]int64
-	cutAfter   int64 // stream/download answers stop after this many bytes (0: whole)
+	gone     map[string]bool   // songs removed from the server
+	fileFor  map[string]string // a song's file replaced (another file, another size)
+	sizeFor  map[string]int64
+	cutAfter int64 // stream/download answers stop after this many bytes (0: whole)
 	// streamHook answers stream and download requests instead of the server when it returns true (tests of
 	// broken servers and proxies)
 	streamHook func(w http.ResponseWriter, r *http.Request) bool
@@ -848,6 +849,14 @@ func (s *Server) stream(w http.ResponseWriter, r *http.Request) (map[string]any,
 	}
 	cut, rate := s.cutAfter, s.rate
 	s.mu.Unlock()
+	contentType := t.ContentType
+	if format := r.Form.Get("format"); format != "" && format != "raw" && strings.TrimSuffix(strings.TrimPrefix(r.URL.Path, "/rest/"), ".view") == "stream" {
+		// a conversion, as Navidrome makes with ffmpeg; without ffmpeg the original is sent (as a server with no
+		// converter set up for the format does)
+		if out, ct, err := s.converted(file, r.Form.Get("format"), r.Form.Get("maxBitRate")); err == nil {
+			file, contentType = out, ct
+		}
+	}
 	if cut > 0 || rate > 0 {
 		w = &limitedWriter{ResponseWriter: w, left: cut, rate: rate}
 	}
@@ -860,8 +869,8 @@ func (s *Server) stream(w http.ResponseWriter, r *http.Request) (map[string]any,
 	if err != nil {
 		return nil, fail(errGeneric, "cannot stat audio: %v", err)
 	}
-	w.Header().Set("Content-Type", t.ContentType)
-	http.ServeContent(w, r, filepath.Base(t.File), fi.ModTime(), f)
+	w.Header().Set("Content-Type", contentType)
+	http.ServeContent(w, r, filepath.Base(file), fi.ModTime(), f)
 	return nil, nil
 }
 
@@ -960,6 +969,45 @@ func (s *Server) ReplaceSongFile(id string, extra []byte) error {
 	}
 	s.fileFor[id], s.sizeFor[id] = path, int64(len(data)+len(extra))
 	return nil
+}
+
+var convertMu sync.Mutex
+
+// converted is the file converted to format (mp3, opus or aac) at kbps, made once with ffmpeg and kept beside
+// the original.
+func (s *Server) converted(file, format, kbps string) (string, string, error) {
+	ffmpeg, err := exec.LookPath("ffmpeg")
+	if err != nil || os.Getenv("GOOBMOCK_NO_FFMPEG") != "" {
+		return "", "", fmt.Errorf("no ffmpeg")
+	}
+	if n, err := strconv.Atoi(kbps); err != nil || n <= 0 {
+		kbps = "192"
+	}
+	var args []string
+	var ct string
+	switch format {
+	case "mp3":
+		args, ct = []string{"-c:a", "libmp3lame", "-f", "mp3"}, "audio/mpeg"
+	case "opus":
+		args, ct = []string{"-c:a", "libopus", "-f", "ogg"}, "audio/ogg"
+	case "aac":
+		args, ct = []string{"-c:a", "aac", "-f", "adts"}, "audio/aac"
+	default:
+		return "", "", fmt.Errorf("unknown format")
+	}
+	out := file + "." + kbps + "." + format
+	convertMu.Lock()
+	defer convertMu.Unlock()
+	if _, err := os.Stat(out); err == nil {
+		return out, ct, nil
+	}
+	tmp := out + ".tmp"
+	cmd := append([]string{"-nostdin", "-loglevel", "error", "-y", "-i", file, "-map_metadata", "-1", "-b:a", kbps + "k"}, args...)
+	if b, err := exec.Command(ffmpeg, append(cmd, tmp)...).CombinedOutput(); err != nil {
+		os.Remove(tmp)
+		return "", "", fmt.Errorf("ffmpeg: %v: %s", err, b)
+	}
+	return out, ct, os.Rename(tmp, out)
 }
 
 // SetStreamHook lets a test answer stream and download requests itself: when hook returns true the server adds

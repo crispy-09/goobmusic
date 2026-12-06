@@ -12,6 +12,7 @@ import (
 	"net/http"
 	"os"
 	"path/filepath"
+	"slices"
 	"strconv"
 	"strings"
 	"time"
@@ -105,8 +106,16 @@ func (m *Manager) fill() {
 		return
 	}
 	for len(m.active) < m.o.Workers {
-		id := m.nextLocked()
+		id, soonest := m.nextLocked()
 		if id == "" {
+			if !soonest.IsZero() && m.retryT == nil { // wake when the first song waiting to be tried again may go
+				m.retryT = time.AfterFunc(time.Until(soonest), func() {
+					m.mu.Lock()
+					m.retryT = nil
+					m.mu.Unlock()
+					m.kick()
+				})
+			}
 			return
 		}
 		ctx, cancel := context.WithCancel(context.Background())
@@ -117,8 +126,9 @@ func (m *Manager) fill() {
 	}
 }
 
-// nextLocked picks the next song to fetch: collections in the order they were added, songs in their order.
-func (m *Manager) nextLocked() string {
+// nextLocked picks the next song to fetch: collections in the order they were added, songs in their order. When
+// there is none, soonest is when the first song waiting to be tried again may go (zero: none waits).
+func (m *Manager) nextLocked() (id string, soonest time.Time) {
 	now := time.Now()
 	for _, k := range m.ix.Order {
 		c := m.ix.Collections[k]
@@ -131,12 +141,15 @@ func (m *Manager) nextLocked() string {
 				continue
 			}
 			if t, ok := m.retryAt[id]; ok && now.Before(t) {
+				if soonest.IsZero() || t.Before(soonest) {
+					soonest = t
+				}
 				continue
 			}
-			return id
+			return id, time.Time{}
 		}
 	}
-	return ""
+	return "", soonest
 }
 
 // wantedNowLocked: some collection that isn't paused holds the song (and downloads aren't paused).
@@ -212,6 +225,57 @@ func (m *Manager) run(ctx context.Context, j *job) {
 	}
 	m.changed("downloads")
 	m.kick()
+}
+
+// formatKinds are the kinds a conversion to format may arrive as.
+func formatKinds(format string) []string {
+	switch format {
+	case "mp3":
+		return []string{kindMP3}
+	case "opus", "vorbis", "ogg":
+		return []string{kindOgg}
+	case "aac":
+		return []string{kindADTS, kindMP4}
+	}
+	return kindsForSuffix(format)
+}
+
+// checkDownload checks a finished download before it is kept: audio of the kind asked for; an original of the
+// size the server lists; a conversion whole and of the song's length. A server that sent the original instead of
+// a conversion (no converter set up for that format) is fine: the file is kept as the original. It returns the
+// file's final path and its format key.
+func checkDownload(part string, meta subsonic.Song, format, fmtKey string, written int64, id, final string) (string, string, error) {
+	info, err := inspectAudio(part, false)
+	if err != nil {
+		return "", "", errNotAudio
+	}
+	original := kindsForSuffix(meta.Suffix)
+	if format != "" && slices.Contains(formatKinds(format), info.kind) {
+		if info, err = inspectAudio(part, true); err != nil {
+			return "", "", err
+		}
+		if !lengthMatches(info.duration, meta.Duration) {
+			return "", "", fmt.Errorf("the converted file lasts %.0f s, the song %.0f s", info.duration, meta.Duration)
+		}
+		if format == "aac" {
+			final = songPath(id, extForKind(info.kind))
+		}
+		return final, fmtKey, nil
+	}
+	if original != nil && !slices.Contains(original, info.kind) {
+		return "", "", errNotAudio
+	}
+	if format != "" && original == nil {
+		return "", "", errNotAudio // neither the format asked for nor a kind the original can be
+	}
+	if meta.Size > 0 && written != meta.Size {
+		return "", "", errShort
+	}
+	ext := strings.ToLower(meta.Suffix)
+	if !safeID.MatchString(ext) {
+		ext = "audio"
+	}
+	return songPath(id, ext), "", nil
 }
 
 func formatExt(format string) string {
@@ -354,8 +418,16 @@ func (m *Manager) fetchSong(ctx context.Context, j *job) error {
 	if written == 0 {
 		return errShort
 	}
-	if format == "" && meta.Size > 0 && written != meta.Size && total < 0 {
-		return errShort // no length from HTTP, and not the size the server lists
+	// is it the song's audio, whole? (an error page, a proxy's login page or a cut conversion is never kept)
+	final, fmtKey, err = checkDownload(part, meta, format, fmtKey, written, j.id, final)
+	if err != nil {
+		os.Remove(part) // ours, and useless: the next try starts over
+		m.mu.Lock()
+		if s := m.ix.Songs[j.id]; s != nil && m.gen == j.gen {
+			s.PartFormat, s.PartTag = "", ""
+		}
+		m.mu.Unlock()
+		return err
 	}
 	sum := hex.EncodeToString(h.Sum(nil))
 	m.mu.Lock()

@@ -69,6 +69,7 @@ type Manager struct {
 	holdUntil time.Time
 	holdN     int
 	holdT     *time.Timer
+	retryT    *time.Timer // wakes the scheduler when a song waiting to be tried again may go
 	syncing   bool
 	gen       uint64 // bumped when the account or folder changes: jobs of an older generation are dropped
 
@@ -347,6 +348,7 @@ func (m *Manager) Add(ctx context.Context, kind, id string, keep bool) error {
 	for _, sid := range c.SongIDs {
 		delete(m.failed, sid)
 		delete(m.tries, sid)
+		delete(m.retryAt, sid)
 	}
 	m.saveLaterLocked()
 	m.mu.Unlock()
@@ -483,6 +485,7 @@ func (m *Manager) collectLocked() {
 		delete(m.ix.Songs, id)
 		delete(m.failed, id)
 		delete(m.tries, id)
+		delete(m.retryAt, id)
 	}
 	entries, _ := os.ReadDir(filepath.Join(m.dir, "covers"))
 	keep := map[string]bool{}
