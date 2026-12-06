@@ -10,7 +10,11 @@ import (
 // nothing here runs. While someone listens and sound plays, levelsLoop reads the analysed frame for the position
 // being heard about 30 times a second and publishes it with `at` = when that frame's sound reaches the output.
 
-const levelsEvery = 35 * time.Millisecond // the library sends at most one per 1/30 s + 1 ms: a tick any faster loses every other
+// levelsEvery: as close to 30 a second as GoobKit's mediasource lets through. It sends at most one message per
+// 1/30 s + 1 ms (no second holds more than 30) and lets one up to 5 ms early take the next slot, so a plain ticker
+// at exactly 1/30 s drifts 1 ms a tick into that margin and loses every sixth message (25 a second, measured); a
+// ticker a little over the library's spacing loses none to timing.
+const levelsEvery = time.Second/30 + 1200*time.Microsecond
 
 // levelsListening is the source's LevelsListening: the first subscriber came (true) or the last went.
 func (c *Core) levelsListening(on bool) {
@@ -68,20 +72,19 @@ func (c *Core) kickLevels() {
 // levelsLoop publishes levels while they are wanted, and sleeps (no timer) while they aren't; it ends when
 // nobody listens any more.
 func (c *Core) levelsLoop() {
-	// a timer set again after each round, not a ticker: a late tick followed by an early one would be refused
-	t := time.NewTimer(levelsEvery)
+	t := time.NewTicker(levelsEvery)
 	defer t.Stop()
 	for {
 		c.mu.Lock()
 		src := c.src
-		if !c.levelsOn || src == nil { // decided under the lock levelsListening starts a loop under
+		if !c.levelsOn || src == nil { // decided under the lock applyLevels starts a loop under
 			c.levelsRunning = false
 			c.mu.Unlock()
 			return
 		}
 		c.mu.Unlock()
 		if !src.LevelsWanted() {
-			t.Stop()
+			t.Stop() // asleep, no ticks, until the state changes
 			select {
 			case <-c.quit:
 				return
@@ -95,7 +98,6 @@ func (c *Core) levelsLoop() {
 			return
 		case <-t.C:
 		}
-		t.Reset(levelsEvery)
 		s := c.p.Status()
 		if !s.Loaded || s.Paused || s.Buffering || s.Rate <= 0 {
 			continue
