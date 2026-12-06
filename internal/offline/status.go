@@ -22,7 +22,8 @@ type Status struct {
 	Paused  bool `json:"paused"`
 	// Metered: held back because the network is metered (SetMetered), apart from the user's Paused.
 	Metered bool `json:"metered"`
-	// Problem: why nothing downloads now: "offline", "limit", "disk", "folder", "move" or "".
+	// Problem: why nothing downloads now: "offline", "limit", "disk", "folder", "move", "unavailable" (the folder
+	// is gone, as on a disk not plugged in), "newer" (a newer GoobMusic's downloads: left alone) or "".
 	Problem string `json:"problem"`
 	Moving  bool   `json:"moving"`
 	// Scrobbles waiting to be sent.

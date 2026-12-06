@@ -30,10 +30,13 @@ much is used), whether new downloads follow the server, and checking or removing
   let confirming = $state(false)
   let checking = $state(false)
 
+  let stopped = false
   async function check() {
     checking = true
+    stopped = false
     const bad = await downloads.check()
     checking = false
+    if (stopped) return toast(bad ? `Check stopped. ${plural(bad, 'file')} had changed and will be downloaded again.` : 'Check stopped.')
     toast(bad ? `${plural(bad, 'file')} had changed and will be downloaded again.` : 'Every downloaded file is intact.', { tone: bad ? 'info' : 'success' })
   }
 </script>
@@ -80,7 +83,11 @@ much is used), whether new downloads follow the server, and checking or removing
     </SettingsGroup>
     <div class="actions">
       <Button size="sm" onclick={() => navigate({ view: 'downloads' })}>Show downloads</Button>
-      <Button size="sm" disabled={!st.songs || checking} onclick={check}>{checking ? 'Checking…' : 'Check downloaded files'}</Button>
+      {#if checking}
+        <Button size="sm" onclick={() => { stopped = true; downloads.stopCheck() }}>Stop checking</Button>
+      {:else}
+        <Button size="sm" disabled={!st.songs} onclick={check}>Check downloaded files</Button>
+      {/if}
       <Button size="sm" variant="danger" disabled={!st.collections.length} onclick={() => (confirming = true)}>Remove all downloads…</Button>
     </div>
   {/if}

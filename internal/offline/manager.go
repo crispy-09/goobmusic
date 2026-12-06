@@ -64,6 +64,12 @@ type Manager struct {
 	problem   string // why nothing downloads now ("", "offline", "limit", "disk", "folder", "move")
 	problemAt time.Time
 	moving    bool
+	server    string // the account SetAccount was given
+	user      string
+	// trusted: the index was read as it was written (not recovered): only then are stray files removed
+	trusted bool
+	// verifyCancel stops the Verify calls running (the account or folder changed, or the user asked)
+	verifyCancel []context.CancelFunc
 	// holdUntil: the server didn't answer downloads (no answer, or 5xx): nothing starts before then. holdN counts
 	// such failures in a row (the wait doubles each time, up to holdMax).
 	holdUntil time.Time
@@ -141,29 +147,151 @@ func (m *Manager) Close() {
 }
 
 // SetAccount opens the downloads of this server and user ("" signs out: nothing is shown or fetched). The files
-// are checked: a song whose file is missing or has another size is fetched again; files nobody keeps are removed.
+// are checked: a song whose file is missing or has another size is fetched again; files nobody keeps are removed
+// (only when the index was read as it was written: see openLocked).
 func (m *Manager) SetAccount(server, user string) {
 	m.stopAll()
 	m.saveNow()
 	m.mu.Lock()
 	m.gen++
-	m.dir, m.ix = "", nil
+	m.server, m.user = server, user
+	m.dir, m.ix, m.problem, m.trusted = "", nil, "", false
 	m.tries, m.failed, m.retryAt = map[string]int{}, map[string]string{}, map[string]time.Time{}
 	if server != "" && m.set.Folder != "" {
-		dir := filepath.Join(m.set.Folder, accountDir(server, user))
-		os.MkdirAll(m.set.Folder, 0o700)
-		if err := claimAccountDir(dir); err != nil {
-			m.o.Logf("offline: the downloads folder can't be used: %v", err)
-			m.problem, m.problemAt = "folder", time.Now()
-		} else {
-			m.dir = dir
-			m.ix = readIndex(filepath.Join(m.dir, "index.json"), server, user)
-			m.checkFilesLocked()
-		}
+		m.openLocked()
 	}
 	m.mu.Unlock()
 	m.changed("offline")
+	m.changed("downloads")
 	m.kick()
+}
+
+// openLocked opens the account's folder. When it can't be used, m.ix stays nil and m.problem says why:
+// "unavailable" (the folder is gone, as on a disk that isn't plugged in: tried again every scanEvery),
+// "folder" (it holds files GoobMusic didn't make), "newer" (a newer GoobMusic's index: left alone). An index that
+// can't be read is kept aside, the last good copy (index.json.bak) is used, or else the songs are found again from
+// the files; either way nothing is deleted until an index has been read as it was written.
+func (m *Manager) openLocked() {
+	if !folderAvailable(m.set.Folder) {
+		m.o.Logf("offline: the downloads folder isn't there (a disk not plugged in?); waiting for it")
+		m.problem = "unavailable"
+		return
+	}
+	dir := filepath.Join(m.set.Folder, accountDir(m.server, m.user))
+	if err := claimAccountDir(dir); err != nil {
+		m.o.Logf("offline: the downloads folder can't be used: %v", err)
+		if errors.Is(err, errNotOurs) {
+			m.problem, m.problemAt = "folder", time.Now()
+		} else {
+			m.problem = "unavailable"
+		}
+		return
+	}
+	path := filepath.Join(dir, "index.json")
+	ix, state := loadIndex(path)
+	switch state {
+	case indexNewer:
+		m.o.Logf("offline: the downloads were written by a newer GoobMusic; leaving them alone")
+		m.problem = "newer"
+		return
+	case indexUnreadable:
+		aside := path + ".unreadable-" + time.Now().Format("20060102-150405")
+		if data, err := os.ReadFile(path); err == nil {
+			os.WriteFile(aside, data, 0o600)
+		}
+		m.o.Logf("offline: the downloads' index can't be read; kept aside, recovering")
+	}
+	if state == indexOK {
+		m.trusted = true
+		if _, err := os.Lstat(path + ".bak"); os.IsNotExist(err) { // a last good copy from the start
+			if data, err := os.ReadFile(path); err == nil {
+				writeFileAtomic(path+".bak", data)
+			}
+		}
+	} else if bak, st := loadIndex(path + ".bak"); st == indexOK {
+		m.o.Logf("offline: using the last good copy of the downloads' index")
+		ix = bak
+		m.dirty = true
+	} else if st == indexNewer {
+		m.problem = "newer"
+		return
+	} else {
+		ix = recoverIndex(dir)
+		if len(ix.Songs) > 0 {
+			m.o.Logf("offline: found %d downloaded songs again from their files", len(ix.Songs))
+			m.dirty = true
+		}
+		m.trusted = state == indexMissing && len(ix.Songs) == 0 // a new folder
+	}
+	ix.Server, ix.User = m.server, m.user
+	m.dir, m.ix = dir, ix
+	m.checkFilesLocked()
+}
+
+// folderAvailable says whether the downloads folder can be used, making it when it doesn't exist yet and the
+// folder it goes in does (and isn't where disks appear: a missing disk is never made into a folder).
+func folderAvailable(root string) bool {
+	if fi, err := os.Stat(root); err == nil {
+		return fi.IsDir()
+	} else if !os.IsNotExist(err) {
+		return false
+	}
+	parent := filepath.Dir(root)
+	if fi, err := os.Stat(parent); err != nil || !fi.IsDir() || isVolumes(parent) {
+		return false
+	}
+	return os.Mkdir(root, 0o700) == nil
+}
+
+// isVolumes: dir is where the system mounts disks (a folder made there would stand in for a missing disk).
+func isVolumes(dir string) bool {
+	switch filepath.Clean(dir) {
+	case "/Volumes", "/media", "/mnt", "/run/media":
+		return true
+	}
+	up := filepath.Dir(filepath.Clean(dir))
+	return up == "/media" || up == "/run/media" || filepath.Dir(dir) == dir // a drive's root
+}
+
+// markerThere: the account folder is still there (its disk plugged in).
+func markerThere(dir string) bool {
+	fi, err := os.Lstat(filepath.Join(dir, markerName))
+	return err == nil && fi.Mode().IsRegular()
+}
+
+// goneLocked: the folder went away while open (a disk unplugged): stop, change nothing, wait for it.
+func (m *Manager) goneLocked() {
+	if m.ix == nil {
+		return
+	}
+	m.o.Logf("offline: the downloads folder went away; waiting for it")
+	for _, j := range m.active {
+		j.paused = true
+		j.cancel()
+	}
+	m.gen++
+	m.dir, m.ix, m.dirty, m.trusted = "", nil, false, false
+	m.problem = "unavailable"
+}
+
+// recheck: while the folder is unavailable, open it once it is back; while open, notice when it goes.
+func (m *Manager) recheck() {
+	m.mu.Lock()
+	switch {
+	case m.ix != nil && m.dir != "" && !m.moving && !markerThere(m.dir):
+		m.goneLocked()
+		m.mu.Unlock()
+		m.changed("offline")
+		m.changed("downloads")
+		return
+	case m.ix == nil && m.problem == "unavailable" && m.server != "" && folderAvailable(m.set.Folder):
+		server, user := m.server, m.user
+		m.mu.Unlock()
+		m.o.Logf("offline: the downloads folder is back")
+		m.SetAccount(server, user)
+		return
+	}
+	m.mu.Unlock()
 }
 
 // checkFilesLocked compares the index with the folder after a start (or a crash): missing or wrong-sized files
@@ -179,7 +307,9 @@ func (m *Manager) checkFilesLocked() {
 		}
 		if s.File != "" {
 			fi, err := os.Stat(filepath.Join(m.dir, s.File))
-			if err != nil || fi.Size() != s.Size {
+			if err != nil && !os.IsNotExist(err) {
+				keep[s.File] = true // can't be read now: left as it is
+			} else if err != nil || fi.Size() != s.Size {
 				m.o.Logf("offline: a downloaded file is missing or changed; fetching it again")
 				s.File, s.Done, s.SHA256 = "", time.Time{}, ""
 				m.dirty = true
@@ -198,6 +328,10 @@ func (m *Manager) checkFilesLocked() {
 		if c.CoverArt != "" {
 			keep[coverPath(c.CoverArt)] = true
 		}
+	}
+	if !m.trusted {
+		m.saveLaterLocked()
+		return // a recovered index may not know every file: nothing is removed
 	}
 	for _, sub := range []string{"songs", "covers", "lyrics"} {
 		filepath.WalkDir(filepath.Join(m.dir, sub), func(p string, d os.DirEntry, err error) error {
@@ -330,8 +464,9 @@ func (m *Manager) Add(ctx context.Context, kind, id string, keep bool) error {
 	}
 	m.mu.Lock()
 	if m.ix == nil {
+		err := m.unusableLocked()
 		m.mu.Unlock()
-		return errors.New("Downloads are off")
+		return err
 	}
 	c.Keep = keep
 	c.Added, c.Synced = time.Now(), time.Now()
@@ -356,6 +491,19 @@ func (m *Manager) Add(ctx context.Context, kind, id string, keep bool) error {
 	m.changed("offline")
 	m.kick()
 	return nil
+}
+
+// unusableLocked says why nothing can be downloaded while no index is open.
+func (m *Manager) unusableLocked() error {
+	switch m.problem {
+	case "unavailable":
+		return errors.New("The downloads folder isn't there. If it is on a disk, plug the disk in.")
+	case "newer":
+		return errors.New("These downloads were made by a newer GoobMusic. Update GoobMusic to use them.")
+	case "folder":
+		return errors.New("The downloads folder holds files GoobMusic didn't make. Choose another folder in Settings > Downloads.")
+	}
+	return errors.New("Downloads are off")
 }
 
 // fetchCollection asks the server for a collection's details and songs.
@@ -669,6 +817,10 @@ func (m *Manager) Sync(ctx context.Context) error {
 				}
 			}
 			m.mergeSongsLocked(keepSongs)
+			if c.Name == "" { // found again from its files (recoverIndex): the server names it
+				c.Name, c.Artist, c.ArtistID, c.Owner, c.Year, c.CoverArt = fresh.Name, fresh.Artist, fresh.ArtistID, fresh.Owner, fresh.Year, fresh.CoverArt
+				go m.fetchCover(c.CoverArt)
+			}
 		}
 		m.collectLocked()
 		m.mu.Unlock()
@@ -757,11 +909,19 @@ func (m *Manager) saveNow() {
 		m.mu.Unlock()
 		return
 	}
+	if !markerThere(m.dir) {
+		m.mu.Unlock()
+		return // the folder went away: recheck notices
+	}
 	data, err := json.Marshal(m.ix)
 	path := filepath.Join(m.dir, "index.json")
 	m.dirty = false
 	m.mu.Unlock()
 	if err == nil {
+		// the copy on disk becomes the backup (it was written whole, as every write is), then the new one goes in
+		if _, st := loadIndexHead(path); st == indexOK {
+			os.Rename(path, path+".bak")
+		}
 		err = writeFileAtomic(path, data)
 	}
 	if err != nil {
@@ -808,6 +968,7 @@ func (m *Manager) kick() {
 }
 
 func (m *Manager) stopAll() {
+	m.CancelVerify()
 	m.mu.Lock()
 	for _, j := range m.active {
 		j.paused = true

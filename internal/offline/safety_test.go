@@ -1,6 +1,8 @@
 package offline
 
 import (
+	"context"
+	"maps"
 	"net"
 	"net/http"
 	"os"
@@ -226,5 +228,192 @@ func TestBackOffWhenTheServerDoesNotAnswer(t *testing.T) {
 				e.wait("the album", 10*time.Second, e.allDone(KindAlbum, "al-2"))
 			}
 		})
+	}
+}
+
+// snapshot is every file under dir with its contents' hash.
+func snapshot(t *testing.T, dir string) map[string]string {
+	t.Helper()
+	out := map[string]string{}
+	filepath.WalkDir(dir, func(p string, d os.DirEntry, err error) error {
+		if err == nil && d.Type().IsRegular() {
+			rel, _ := filepath.Rel(dir, p)
+			out[rel] = sha(p)
+		}
+		return nil
+	})
+	return out
+}
+
+func downloadedAlbum(t *testing.T) (*env, []string) {
+	e := newEnv(t, Settings{})
+	e.add(KindAlbum, "al-1", true)
+	e.wait("the album", 20*time.Second, e.allDone(KindAlbum, "al-1"))
+	time.Sleep(300 * time.Millisecond) // covers, lyrics
+	var ids []string
+	for _, s := range albumSongs(t, e.cl, "al-1") {
+		ids = append(ids, s.ID)
+	}
+	e.m.Close()
+	return e, ids
+}
+
+// An index written by a newer GoobMusic: everything is left as it is and downloads say why they can't be used.
+func TestNewerIndexLeftAlone(t *testing.T) {
+	e, ids := downloadedAlbum(t)
+	path := filepath.Join(e.m.dir, "index.json")
+	data, _ := os.ReadFile(path)
+	newer := strings.Replace(string(data), `"version":1`, `"version":2`, 1)
+	os.WriteFile(path, []byte(newer), 0o600)
+	writeFile(t, filepath.Join(e.m.dir, "songs", "zz", "from-the-future.flac"), "x")
+	before := snapshot(t, e.folder)
+	m := e.manager(Settings{Folder: e.folder})
+	e.m = m
+	if st := m.Status(); st.Problem != "newer" {
+		t.Errorf("status %+v", st)
+	}
+	if m.File(ids[0]) != "" {
+		t.Error("a newer index was used")
+	}
+	if err := m.Add(context.Background(), KindSong, ids[0], false); err == nil || !strings.Contains(err.Error(), "newer") {
+		t.Errorf("Add: %v", err)
+	}
+	m.RemoveAll()
+	m.Close()
+	if after := snapshot(t, e.folder); !maps.Equal(before, after) {
+		t.Errorf("files changed: %d before, %d after", len(before), len(after))
+	}
+}
+
+// An index that can't be read: kept aside, nothing deleted, the last good copy used when there is one, else the
+// songs found again from their files (and named by the server at the next sync).
+func TestUnreadableIndex(t *testing.T) {
+	for _, withBackup := range []bool{true, false} {
+		t.Run(map[bool]string{true: "backup", false: "no backup"}[withBackup], func(t *testing.T) {
+			e, ids := downloadedAlbum(t)
+			path := filepath.Join(e.m.dir, "index.json")
+			e.manager(Settings{Folder: e.folder}).Close() // a start keeps a copy of a good index
+			if !withBackup {
+				os.Remove(path + ".bak")
+			} else if _, err := os.Stat(path + ".bak"); err != nil {
+				t.Fatal("no backup of the index was kept")
+			}
+			data, _ := os.ReadFile(path)
+			os.WriteFile(path, data[:len(data)/2], 0o600) // cut short
+			writeFile(t, filepath.Join(e.m.dir, "songs", "zz", "unknown.flac"), "x")
+			before := snapshot(t, e.m.dir)
+			m := e.manager(Settings{Folder: e.folder})
+			e.m = m
+			for _, id := range ids {
+				if m.File(id) == "" {
+					t.Errorf("%s lost", id)
+				}
+			}
+			after := snapshot(t, m.dir)
+			for rel := range before {
+				if _, ok := after[rel]; !ok && rel != "index.json" {
+					t.Errorf("%s was deleted", rel)
+				}
+			}
+			aside, _ := filepath.Glob(path + ".unreadable-*")
+			if len(aside) != 1 {
+				t.Errorf("the unreadable index wasn't kept aside: %v", aside)
+			}
+			if withBackup {
+				if c := m.Kept(KindAlbum, "al-1"); c == nil || c.Done != len(ids) {
+					t.Errorf("the backup wasn't used: %+v", c)
+				}
+				return
+			}
+			if err := m.Sync(context.Background()); err != nil {
+				t.Fatal(err)
+			}
+			if c := m.Kept(KindSong, ids[0]); c == nil || c.Name == "" || c.Done != 1 {
+				t.Errorf("recovered song: %+v", c)
+			}
+			if m.Status().Waiting != 0 {
+				t.Errorf("recovered songs fetched again: %+v", m.Status())
+			}
+		})
+	}
+}
+
+// The folder gone (a disk unplugged), at start or while open: nothing in the index changes, nothing is deleted,
+// nothing is made in its place, and everything comes back when it returns.
+func TestFolderGone(t *testing.T) {
+	scanEvery = 100 * time.Millisecond
+	defer func() { scanEvery = 10 * time.Second }()
+	disk := t.TempDir()
+	folder := filepath.Join(disk, "Disk", "GoobMusic")
+	os.MkdirAll(folder, 0o700)
+	e := newEnv(t, Settings{Folder: folder})
+	e.add(KindAlbum, "al-1", true)
+	e.wait("the album", 20*time.Second, e.allDone(KindAlbum, "al-1"))
+	time.Sleep(300 * time.Millisecond)
+	id := albumSongs(t, e.cl, "al-1")[0].ID
+	e.m.Close()
+	before := snapshot(t, folder)
+	unplug := func() {
+		if err := os.Rename(filepath.Join(disk, "Disk"), filepath.Join(disk, "Away")); err != nil {
+			t.Fatal(err)
+		}
+	}
+	plug := func() {
+		if err := os.Rename(filepath.Join(disk, "Away"), filepath.Join(disk, "Disk")); err != nil {
+			t.Fatal(err)
+		}
+	}
+	// at start
+	unplug()
+	m := e.manager(Settings{Folder: folder})
+	e.m = m
+	if st := m.Status(); st.Problem != "unavailable" || m.File(id) != "" {
+		t.Errorf("status with the disk away: %+v", st)
+	}
+	if _, err := os.Stat(filepath.Join(disk, "Disk")); err == nil {
+		t.Error("a folder was made where the disk was")
+	}
+	plug()
+	e.wait("the folder back", 5*time.Second, func() bool { return m.File(id) != "" })
+	// while open, and during a check of the files
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	unplug()
+	if bad := m.Verify(ctx); bad != 0 {
+		t.Errorf("Verify found %d bad files on a missing disk", bad)
+	}
+	e.wait("the folder noticed gone", 5*time.Second, func() bool { return m.Status().Problem == "unavailable" })
+	m.Sync(context.Background())
+	time.Sleep(300 * time.Millisecond)
+	plug()
+	e.wait("the folder back", 5*time.Second, func() bool { return m.File(id) != "" })
+	m.Close()
+	after := snapshot(t, folder)
+	delete(before, "index.json")
+	delete(before, "index.json.bak")
+	for rel, sum := range before {
+		if after[rel] != sum {
+			t.Errorf("%s changed or went", rel)
+		}
+	}
+}
+
+// Signing out or turning downloads off during "Check files" stops the check; it can be cancelled too.
+func TestVerifyStopsWhenTheAccountGoes(t *testing.T) {
+	e, _ := downloadedAlbum(t)
+	m := e.manager(Settings{Folder: e.folder})
+	e.m = m
+	for i := 0; i < 20; i++ {
+		done := make(chan int)
+		go func() { done <- m.Verify(context.Background()) }()
+		if i%2 == 0 {
+			m.SetAccount("", "")
+		} else {
+			m.CancelVerify()
+		}
+		if bad := <-done; bad != 0 {
+			t.Fatalf("%d bad files", bad)
+		}
+		m.SetAccount(e.cl.Auth().Server, e.cl.Auth().User)
 	}
 }

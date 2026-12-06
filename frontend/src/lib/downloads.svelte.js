@@ -114,6 +114,7 @@ export const downloads = {
   retry: (key = '') => Music.RetryDownloads(key),
   removeAll: () => Music.RemoveAllDownloads(),
   check: () => Music.CheckDownloads(),
+  stopCheck: () => Music.StopCheckingDownloads(),
   chooseFolder: () =>
     run(async () => {
       const chosen = await Music.ChooseDownloadFolder()
@@ -148,7 +149,9 @@ export function problemText(p = dl.status.problem) {
       offline: 'Waiting for the server.',
       limit: 'The size limit for downloads is reached. Raise it in Settings > Downloads, or remove some downloads.',
       disk: 'The disk is nearly full, so downloads have stopped.',
-      folder: "The downloads folder can't be written to.",
+      folder: "The downloads folder can't be used. Choose another in Settings > Downloads.",
+      unavailable: "The downloads folder isn't there. If it is on a disk, plug the disk in; the downloads come back by themselves.",
+      newer: 'These downloads were made by a newer GoobMusic, so they are left as they are. Update GoobMusic to use them.',
       move: "The downloads couldn't be moved to the new folder; they stay where they were.",
     }[p] ?? ''
   )

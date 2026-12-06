@@ -139,6 +139,13 @@ func (m *Music) CheckDownloads() int {
 	return o.Verify(c)
 }
 
+// StopCheckingDownloads stops a CheckDownloads that is running (what it found so far stands).
+func (m *Music) StopCheckingDownloads() {
+	if m.off != nil {
+		m.off.CancelVerify()
+	}
+}
+
 // DownloadStatus says what is kept and what is happening (empty while downloads are off).
 func (m *Music) DownloadStatus() offline.Status {
 	if o, err := m.offline(); err == nil {

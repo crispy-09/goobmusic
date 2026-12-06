@@ -134,14 +134,45 @@ func songPath(id, ext string) string {
 func coverPath(id string) string  { return filepath.Join("covers", fileID(id)) }
 func lyricsPath(id string) string { return filepath.Join("lyrics", fileID(id)+".json") }
 
-func readIndex(path, server, user string) *index {
+// How an index file was found.
+const (
+	indexOK         = iota
+	indexMissing    // no file
+	indexUnreadable // there, but not an index this version can read as one (cut, garbled, unreadable)
+	indexNewer      // written by a newer GoobMusic
+)
+
+// loadIndexHead reads an index file and says how it was found.
+func loadIndexHead(path string) (*index, int) {
 	data, err := os.ReadFile(path)
+	if os.IsNotExist(err) {
+		return nil, indexMissing
+	}
 	if err != nil {
-		return newIndex(server, user)
+		return nil, indexUnreadable
 	}
 	var ix index
-	if json.Unmarshal(data, &ix) != nil || ix.Version != indexVersion {
-		return newIndex(server, user)
+	if json.Unmarshal(data, &ix) != nil {
+		var head struct{ Version int }
+		if json.Unmarshal(data, &head) == nil && head.Version > indexVersion {
+			return nil, indexNewer
+		}
+		return nil, indexUnreadable
+	}
+	switch {
+	case ix.Version > indexVersion:
+		return nil, indexNewer
+	case ix.Version != indexVersion:
+		return nil, indexUnreadable
+	}
+	return &ix, indexOK
+}
+
+// loadIndex reads an index (a new one when it isn't indexOK).
+func loadIndex(path string) (*index, int) {
+	ix, st := loadIndexHead(path)
+	if st != indexOK {
+		return newIndex("", ""), st
 	}
 	if ix.Songs == nil {
 		ix.Songs = map[string]*Song{}
@@ -155,7 +186,35 @@ func readIndex(path, server, user string) *index {
 			ix.Order = append(ix.Order, k)
 		}
 	}
-	return &ix
+	return ix, st
+}
+
+// recoverIndex finds the downloaded songs again from their files when no index can be read: each becomes a
+// download of its own (the server fills in its details at the next sync). Files named by a hash (ids that
+// aren't plain) can't be traced back to a song and stay where they are.
+func recoverIndex(dir string) *index {
+	ix := newIndex("", "")
+	filepath.WalkDir(filepath.Join(dir, "songs"), func(p string, d os.DirEntry, err error) error {
+		if err != nil || !d.Type().IsRegular() || strings.HasSuffix(p, ".part") {
+			return nil
+		}
+		rel, _ := filepath.Rel(dir, p)
+		ext := strings.TrimPrefix(filepath.Ext(p), ".")
+		id := strings.TrimSuffix(filepath.Base(p), filepath.Ext(p))
+		if !safeID.MatchString(id) || songPath(id, ext) != rel {
+			return nil
+		}
+		fi, err := d.Info()
+		if err != nil {
+			return nil
+		}
+		ix.Songs[id] = &Song{Meta: subsonic.Song{ID: id, Suffix: ext, Size: fi.Size()}, File: rel, Size: fi.Size(), Done: fi.ModTime()}
+		c := &Collection{Kind: KindSong, ID: id, SongIDs: []string{id}, Added: fi.ModTime()}
+		ix.Collections[c.Key()] = c
+		ix.Order = append(ix.Order, c.Key())
+		return nil
+	})
+	return ix
 }
 
 func writeFileAtomic(path string, data []byte) error {

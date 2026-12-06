@@ -27,9 +27,13 @@ var (
 	errStopped  = errors.New("stopped")
 	errNoFolder = errors.New("the folder can't be written")
 	errNotOurs  = errors.New("the folder holds files GoobMusic didn't make")
+	errGone     = errors.New("the downloads folder went away")
 )
 
 const maxTries = 4
+
+// scanEvery: how often the scheduler looks again on its own (songs to retry, the folder gone or back).
+var scanEvery = 10 * time.Second
 
 // retryBase is the wait before trying a failed song again (times the attempts squared).
 var retryBase = 5 * time.Second
@@ -52,7 +56,7 @@ func serverTrouble(err error) bool {
 // user hasn't paused, the network isn't held back as metered and the limit allows it.
 func (m *Manager) scheduler() {
 	defer m.wg.Done()
-	tick := time.NewTicker(10 * time.Second)
+	tick := time.NewTicker(scanEvery)
 	defer tick.Stop()
 	for {
 		m.fill()
@@ -61,6 +65,7 @@ func (m *Manager) scheduler() {
 			return
 		case <-m.wake:
 		case <-tick.C:
+			m.recheck()
 		}
 	}
 }
@@ -191,6 +196,8 @@ func (m *Manager) run(ctx context.Context, j *job) {
 			m.problem, m.problemAt = "limit", time.Now()
 		case errors.Is(err, errNoDisk):
 			m.problem, m.problemAt = "disk", time.Now()
+		case errors.Is(err, errGone):
+			m.goneLocked()
 		case errors.Is(err, errNoFolder):
 			m.problem, m.problemAt = "folder", time.Now()
 		case serverTrouble(err):
@@ -342,6 +349,9 @@ func (m *Manager) fetchSong(ctx context.Context, j *job) error {
 	}
 	m.mu.Unlock()
 
+	if !markerThere(dir) {
+		return errGone // never made again on the disk's mount point
+	}
 	if err := os.MkdirAll(filepath.Dir(part), 0o700); err != nil {
 		return errNoFolder
 	}
@@ -565,7 +575,7 @@ func (m *Manager) fetchCover(id string) {
 		return
 	}
 	path := filepath.Join(dir, coverPath(id))
-	if _, err := os.Stat(path); err == nil {
+	if _, err := os.Stat(path); err == nil || !markerThere(dir) {
 		return
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
@@ -595,6 +605,9 @@ func (m *Manager) fetchLyrics(meta subsonic.Song) {
 		return
 	}
 	s := m.ix.Songs[meta.ID]
+	if !markerThere(m.dir) {
+		return
+	}
 	s.Lyrics = true
 	if l != nil {
 		data, _ := json.Marshal(l)
@@ -755,34 +768,53 @@ func removeCopies(root string, copied []string) {
 }
 
 // Verify reads every downloaded file again and compares it with the checksum taken when it was downloaded; a file
-// that differs (or is gone) is fetched again. It returns how many were bad.
+// that differs (or is gone, while its folder is there) is fetched again. It returns how many were bad. It stops
+// when ctx ends, the account or folder changes, or the folder goes away (then nothing is changed).
 func (m *Manager) Verify(ctx context.Context) int {
 	m.mu.Lock()
 	if m.ix == nil {
 		m.mu.Unlock()
 		return 0
 	}
-	type item struct{ id, path, sum string }
+	type item struct{ id, rel, sum string }
 	var items []item
 	for id, s := range m.ix.Songs {
 		if s.File != "" && s.SHA256 != "" {
-			items = append(items, item{id, filepath.Join(m.dir, s.File), s.SHA256})
+			items = append(items, item{id, s.File, s.SHA256})
 		}
 	}
-	gen := m.gen
+	gen, dir := m.gen, m.dir
+	ctx, cancel := context.WithCancel(ctx)
+	m.verifyCancel = append(m.verifyCancel, cancel)
 	m.mu.Unlock()
+	defer cancel()
 	bad := 0
 	for _, it := range items {
 		if ctx.Err() != nil {
 			break
 		}
-		if sumFile(it.path, sha256.New()) == it.sum {
+		sum, err := sumFile(filepath.Join(dir, it.rel), sha256.New())
+		if err == nil && sum == it.sum {
 			continue
 		}
-		bad++
+		if err != nil && !os.IsNotExist(err) {
+			continue // can't be read now: says nothing about the file
+		}
 		m.mu.Lock()
-		if s := m.ix.Songs[it.id]; s != nil && m.gen == gen && s.SHA256 == it.sum {
-			os.Remove(it.path)
+		if m.ix == nil || m.gen != gen || ctx.Err() != nil {
+			m.mu.Unlock()
+			break
+		}
+		if !markerThere(dir) { // the folder went away: not the files' fault
+			m.goneLocked()
+			m.mu.Unlock()
+			m.changed("offline")
+			m.changed("downloads")
+			return 0
+		}
+		if s := m.ix.Songs[it.id]; s != nil && s.SHA256 == it.sum && s.File == it.rel {
+			bad++
+			removeOwn(dir, it.rel)
 			s.File, s.SHA256, s.Done = "", "", time.Time{}
 			m.saveLaterLocked()
 		}
@@ -795,14 +827,25 @@ func (m *Manager) Verify(ctx context.Context) int {
 	return bad
 }
 
-func sumFile(path string, h hash.Hash) string {
+// CancelVerify stops a Verify that is running (what it found so far stands).
+func (m *Manager) CancelVerify() {
+	m.mu.Lock()
+	cancels := m.verifyCancel
+	m.verifyCancel = nil
+	m.mu.Unlock()
+	for _, c := range cancels {
+		c()
+	}
+}
+
+func sumFile(path string, h hash.Hash) (string, error) {
 	f, err := os.Open(path)
 	if err != nil {
-		return ""
+		return "", err
 	}
 	defer f.Close()
 	if _, err := io.Copy(h, f); err != nil {
-		return ""
+		return "", err
 	}
-	return hex.EncodeToString(h.Sum(nil))
+	return hex.EncodeToString(h.Sum(nil)), nil
 }
