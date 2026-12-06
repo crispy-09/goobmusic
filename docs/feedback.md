@@ -55,3 +55,6 @@ Things found while building GoobMusic that belong to other repos. Each says what
 ## Suite theme adoption
 
 Adopted as the README describes (`theme.NewService`, `followSuiteTheme`, `AppearancePane embedded`, `seedFromImage` + `setLocalSeed` for "Whole app follows the song"). Nothing missing found. One note: an unsigned development build writes the theme to `~/Library/Application Support/Goob/config/` on its first start (the wallpaper's seed), a folder the signed apps don't use; `GOOB_CONFIG_DIR` avoids that when testing.
+## Media source: levels
+
+- **`PublishLevels` spacing (GoobKit `go/mediasource`).** The library refuses a levels message less than 1/30 s + 1 ms after the last one, so a source ticking at 30 Hz (or 34 ms with Go's ticker jitter) loses every other message and sends about 15 a second. GoobMusic re-arms a 35 ms timer after each round (about 28 a second). Worth saying in the README, or letting a message through that is late by up to a few ms.
