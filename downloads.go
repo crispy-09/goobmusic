@@ -218,5 +218,10 @@ func (m *Music) ChooseDownloadFolder() (string, error) {
 	if err != nil || strings.TrimSpace(path) == "" {
 		return "", nil
 	}
-	return path, m.settings.Set("downloadFolder", path, "go")
+	// a folder holding other files gets a folder of GoobMusic's own inside it: the downloads never sit among them
+	use, err := offline.PrepareFolder(path)
+	if err != nil {
+		return "", err
+	}
+	return use, m.settings.Set("downloadFolder", use, "go")
 }

@@ -217,7 +217,7 @@ func TestCrashMidFile(t *testing.T) {
 	e.m.saveNow()
 	// copy the folder now: that is what a crash leaves
 	crashed := t.TempDir()
-	if err := copyTree(e.folder, crashed); err != nil {
+	if _, err := copyTree(e.folder, crashed); err != nil {
 		t.Fatal(err)
 	}
 	e.m.Close()

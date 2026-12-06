@@ -4,10 +4,15 @@
 //
 // The folder (chosen by the user) holds one subfolder per server and user:
 //
+//	<folder>/<account>/.goobmusic         the marker: this folder is GoobMusic's (see ownAccountDir)
 //	<folder>/<account>/index.json         what is kept (written atomically)
 //	<folder>/<account>/songs/<xx>/<id>.<ext>  the audio; <id>.<ext>.part while it downloads (resumed from there)
 //	<folder>/<account>/covers/<id>         covers (600 px), by cover id
 //	<folder>/<account>/lyrics/<id>.json     lyrics, by song id
+//
+// GoobMusic never deletes, moves or overwrites a file it can't prove it made: it works only inside an account
+// folder it can prove is its own (ownAccountDir), never follows a symbolic link out of one, and deletes only the
+// paths its index lists or the files inside its own songs/, covers/ and lyrics/ folders.
 //
 // A collection is something the user downloaded: an album, a playlist, the liked songs or one song. A song is kept
 // while at least one collection holds it; when none does, its file, lyrics and (unused) cover go.
@@ -15,6 +20,7 @@ package offline
 
 import (
 	"crypto/sha256"
+	"errors"
 	"encoding/hex"
 	"encoding/json"
 	"os"
@@ -173,4 +179,148 @@ func writeFileAtomic(path string, data []byte) error {
 		return err
 	}
 	return os.Rename(tmp.Name(), path)
+}
+
+// markerName is the file GoobMusic writes into every account folder it makes: what it moves or cleans must hold it.
+const markerName = ".goobmusic"
+
+const markerText = "This folder holds GoobMusic's downloads for one account. GoobMusic moves and cleans only folders holding this file.\n"
+
+var accountDirRe = regexp.MustCompile(`^[0-9a-f]{16}$`)
+
+// ownAccountDir says whether path is an account folder GoobMusic made: a real folder (not a link) named by 16
+// lowercase hex characters, holding the marker, or (folders from before the marker) an index of the account its
+// name is the hash of.
+func ownAccountDir(path string) bool {
+	if !accountDirRe.MatchString(filepath.Base(path)) {
+		return false
+	}
+	fi, err := os.Lstat(path)
+	if err != nil || !fi.IsDir() {
+		return false
+	}
+	if mi, err := os.Lstat(filepath.Join(path, markerName)); err == nil && mi.Mode().IsRegular() {
+		return true
+	}
+	return indexNamesDir(path)
+}
+
+// indexNamesDir: the folder's index.json is of the account whose hash is the folder's name.
+func indexNamesDir(path string) bool {
+	ii, err := os.Lstat(filepath.Join(path, "index.json"))
+	if err != nil || !ii.Mode().IsRegular() {
+		return false
+	}
+	data, err := os.ReadFile(filepath.Join(path, "index.json"))
+	if err != nil {
+		return false
+	}
+	var head struct{ Server, User string }
+	return json.Unmarshal(data, &head) == nil && head.Server != "" && accountDir(head.Server, head.User) == filepath.Base(path)
+}
+
+// ownNames are what an account folder may hold besides the marker.
+var ownNames = map[string]bool{"index.json": true, "index.json.bak": true, "songs": true, "covers": true, "lyrics": true,
+	".DS_Store": true, markerName: true}
+
+// claimAccountDir makes sure dir (named for server and user) is GoobMusic's and holds the marker: made when it
+// doesn't exist, or marked when it holds only what GoobMusic puts there. It refuses a folder holding anything else.
+func claimAccountDir(dir string) error {
+	fi, err := os.Lstat(dir)
+	switch {
+	case os.IsNotExist(err):
+		if err := os.Mkdir(dir, 0o700); err != nil {
+			return err
+		}
+	case err != nil:
+		return err
+	case !fi.IsDir():
+		return errNotOurs
+	}
+	if mi, err := os.Lstat(filepath.Join(dir, markerName)); err == nil && mi.Mode().IsRegular() {
+		return nil
+	}
+	entries, err := os.ReadDir(dir)
+	if err != nil {
+		return err
+	}
+	for _, e := range entries {
+		if !ownNames[e.Name()] && !strings.HasPrefix(e.Name(), ".index-") {
+			return errNotOurs
+		}
+	}
+	return os.WriteFile(filepath.Join(dir, markerName), []byte(markerText), 0o600)
+}
+
+// ignorable are files the system puts into any folder.
+var ignorable = map[string]bool{".DS_Store": true, ".localized": true, "Thumbs.db": true, "desktop.ini": true}
+
+// DownloadsSubfolder is the folder GoobMusic makes for itself inside a chosen folder that holds other files.
+const DownloadsSubfolder = "GoobMusic Downloads"
+
+// PrepareFolder is the folder to use when the user chooses path for the downloads: path itself when it is empty,
+// missing or holds only GoobMusic's account folders; else a folder of GoobMusic's own inside it, so nothing of the
+// user's ever sits among the downloads. It fails when that subfolder too holds other files.
+func PrepareFolder(path string) (string, error) {
+	path = filepath.Clean(path)
+	if onlyOurs(path) {
+		return path, nil
+	}
+	sub := filepath.Join(path, DownloadsSubfolder)
+	if onlyOurs(sub) {
+		return sub, nil
+	}
+	return "", errors.New("That folder already holds other files. Choose an empty folder, and GoobMusic will keep its downloads there.")
+}
+
+// onlyOurs: path is missing, empty, or holds only GoobMusic's account folders (and the system's own files).
+func onlyOurs(path string) bool {
+	entries, err := os.ReadDir(path)
+	if os.IsNotExist(err) {
+		return true
+	}
+	if err != nil {
+		return false
+	}
+	for _, e := range entries {
+		if ignorable[e.Name()] || ownAccountDir(filepath.Join(path, e.Name())) {
+			continue
+		}
+		return false
+	}
+	return true
+}
+
+// ownFile is rel (from the account folder) when it is a file path GoobMusic makes: local, inside songs/, covers/
+// or lyrics/. Paths read from an index are checked with it before anything is deleted.
+func ownFile(rel string) bool {
+	if rel == "" || !filepath.IsLocal(rel) {
+		return false
+	}
+	top, _, _ := strings.Cut(filepath.ToSlash(rel), "/")
+	return top == "songs" || top == "covers" || top == "lyrics"
+}
+
+// removeOwn deletes a file inside the account folder dir when rel is one of GoobMusic's paths and no folder on
+// the way is a link (a link itself is never followed: only a regular file is removed).
+func removeOwn(dir, rel string) {
+	if !ownFile(rel) {
+		return
+	}
+	p := dir
+	parts := strings.Split(filepath.ToSlash(rel), "/")
+	for i, part := range parts {
+		p = filepath.Join(p, part)
+		fi, err := os.Lstat(p)
+		if err != nil {
+			return
+		}
+		if i < len(parts)-1 && !fi.IsDir() {
+			return
+		}
+		if i == len(parts)-1 && !fi.Mode().IsRegular() {
+			return
+		}
+	}
+	os.Remove(p)
 }

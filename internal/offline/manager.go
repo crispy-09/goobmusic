@@ -138,9 +138,16 @@ func (m *Manager) SetAccount(server, user string) {
 	m.dir, m.ix = "", nil
 	m.tries, m.failed, m.retryAt = map[string]int{}, map[string]string{}, map[string]time.Time{}
 	if server != "" && m.set.Folder != "" {
-		m.dir = filepath.Join(m.set.Folder, accountDir(server, user))
-		m.ix = readIndex(filepath.Join(m.dir, "index.json"), server, user)
-		m.checkFilesLocked()
+		dir := filepath.Join(m.set.Folder, accountDir(server, user))
+		os.MkdirAll(m.set.Folder, 0o700)
+		if err := claimAccountDir(dir); err != nil {
+			m.o.Logf("offline: the downloads folder can't be used: %v", err)
+			m.problem, m.problemAt = "folder", time.Now()
+		} else {
+			m.dir = dir
+			m.ix = readIndex(filepath.Join(m.dir, "index.json"), server, user)
+			m.checkFilesLocked()
+		}
 	}
 	m.mu.Unlock()
 	m.changed("offline")
@@ -182,8 +189,8 @@ func (m *Manager) checkFilesLocked() {
 	}
 	for _, sub := range []string{"songs", "covers", "lyrics"} {
 		filepath.WalkDir(filepath.Join(m.dir, sub), func(p string, d os.DirEntry, err error) error {
-			if err != nil || d.IsDir() {
-				return nil
+			if err != nil || !d.Type().IsRegular() {
+				return nil // folders are walked; links (never followed) and anything else stay
 			}
 			rel, _ := filepath.Rel(m.dir, p)
 			if keep[rel] {
@@ -196,7 +203,7 @@ func (m *Manager) checkFilesLocked() {
 					return nil // resumed later
 				}
 			}
-			os.Remove(p)
+			removeOwn(m.dir, rel)
 			return nil
 		})
 	}
@@ -453,14 +460,14 @@ func (m *Manager) collectLocked() {
 			j.cancel()
 		}
 		if s.File != "" {
-			os.Remove(filepath.Join(m.dir, s.File))
-			os.Remove(filepath.Join(m.dir, s.File+".part"))
+			removeOwn(m.dir, s.File)
+			removeOwn(m.dir, s.File+".part")
 		}
-		for _, ext := range []string{s.Meta.Suffix, "mp3", "opus", "aac", "ogg", "m4a"} {
-			os.Remove(filepath.Join(m.dir, songPath(id, ext)+".part"))
+		for _, ext := range partExts(s.Meta.Suffix) {
+			removeOwn(m.dir, songPath(id, ext)+".part")
 		}
 		if s.LyricsFile != "" {
-			os.Remove(filepath.Join(m.dir, s.LyricsFile))
+			removeOwn(m.dir, s.LyricsFile)
 		}
 		delete(m.ix.Songs, id)
 		delete(m.failed, id)
@@ -475,10 +482,20 @@ func (m *Manager) collectLocked() {
 	}
 	for _, e := range entries {
 		if !keep[e.Name()] {
-			os.Remove(filepath.Join(m.dir, "covers", e.Name()))
+			removeOwn(m.dir, filepath.Join("covers", e.Name()))
 		}
 	}
 	m.saveLaterLocked()
+}
+
+// partExts are the extensions a song's .part file can have: its own suffix (when it is a safe name, as fetchSong
+// requires) and the formats it can be converted to.
+func partExts(suffix string) []string {
+	exts := []string{"mp3", "opus", "aac", "ogg", "m4a", "audio"}
+	if s := strings.ToLower(suffix); safeID.MatchString(s) {
+		exts = append(exts, s)
+	}
+	return exts
 }
 
 // SetKeep turns "keep downloaded" (follow the server's changes) on or off for a collection.

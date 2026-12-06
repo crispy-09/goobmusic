@@ -114,7 +114,13 @@ export const downloads = {
   retry: (key = '') => Music.RetryDownloads(key),
   removeAll: () => Music.RemoveAllDownloads(),
   check: () => Music.CheckDownloads(),
-  chooseFolder: () => run(() => Music.ChooseDownloadFolder(), "Couldn't use that folder."),
+  chooseFolder: () =>
+    run(async () => {
+      const chosen = await Music.ChooseDownloadFolder()
+      // a folder holding other files gets a folder of GoobMusic's own inside it (offline.PrepareFolder)
+      if (chosen && /[\\/]GoobMusic Downloads$/.test(chosen))
+        toast('That folder holds other files, so the downloads go into a "GoobMusic Downloads" folder inside it.')
+    }, "Couldn't use that folder."),
   checkServer: () => Music.CheckServer(),
 }
 

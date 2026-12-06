@@ -25,6 +25,7 @@ var (
 	errShort    = errors.New("the server sent less than it said")
 	errStopped  = errors.New("stopped")
 	errNoFolder = errors.New("the folder can't be written")
+	errNotOurs  = errors.New("the folder holds files GoobMusic didn't make")
 )
 
 const maxTries = 4
@@ -523,8 +524,8 @@ func (m *Manager) move(from, to string) {
 	m.changed("downloads")
 }
 
-// moveTree moves every account folder from one downloads folder to another: renamed when on the same disk,
-// else copied and then removed.
+// moveTree moves GoobMusic's account folders (ownAccountDir) from one downloads folder to another: renamed when on
+// the same disk, else copied and then removed file by file. Nothing else in the folder is touched.
 func moveTree(from, to string) error {
 	entries, err := os.ReadDir(from)
 	if err != nil {
@@ -533,48 +534,80 @@ func moveTree(from, to string) error {
 		}
 		return err
 	}
+	var own []string
+	for _, e := range entries {
+		if ownAccountDir(filepath.Join(from, e.Name())) {
+			own = append(own, e.Name())
+		}
+	}
+	if len(own) == 0 {
+		return nil
+	}
+	for _, name := range own {
+		if within(filepath.Join(from, name), to) {
+			return fmt.Errorf("the new folder is inside the downloads")
+		}
+	}
 	if err := os.MkdirAll(to, 0o700); err != nil {
 		return err
 	}
-	for _, e := range entries {
-		if !e.IsDir() || len(e.Name()) != 16 {
-			continue
-		}
-		src, dst := filepath.Join(from, e.Name()), filepath.Join(to, e.Name())
-		if _, err := os.Stat(dst); err == nil {
+	for _, name := range own {
+		src, dst := filepath.Join(from, name), filepath.Join(to, name)
+		if _, err := os.Lstat(dst); err == nil {
 			return fmt.Errorf("the new folder already holds downloads")
 		}
-		if os.Rename(src, dst) == nil {
+		if renameDir(src, dst) == nil {
 			continue
 		}
-		if err := copyTree(src, dst); err != nil {
-			os.RemoveAll(dst)
+		copied, err := copyTree(src, dst)
+		if err != nil {
+			removeCopies(dst, copied)
 			return err
 		}
-		os.RemoveAll(src)
+		removeCopies(src, copied)
 	}
 	return nil
 }
 
-func copyTree(src, dst string) error {
-	return filepath.WalkDir(src, func(p string, d os.DirEntry, err error) error {
+// renameDir is os.Rename (tests make it fail, as across disks).
+var renameDir = os.Rename
+
+// within: path is dir or inside it.
+func within(dir, path string) bool {
+	rel, err := filepath.Rel(dir, path)
+	return err == nil && filepath.IsLocal(rel) || rel == "."
+}
+
+// copyTree copies the regular files and folders under src to dst (links and anything else are left out) and
+// returns the files it copied (relative paths), deepest last.
+func copyTree(src, dst string) ([]string, error) {
+	var copied []string
+	err := filepath.WalkDir(src, func(p string, d os.DirEntry, err error) error {
 		if err != nil {
 			return err
 		}
 		rel, _ := filepath.Rel(src, p)
 		target := filepath.Join(dst, rel)
 		if d.IsDir() {
-			return os.MkdirAll(target, 0o700)
+			if err := os.Mkdir(target, 0o700); err != nil && !(rel == "." && os.IsExist(err)) {
+				return err
+			}
+			copied = append(copied, rel+string(filepath.Separator))
+			return nil
+		}
+		if !d.Type().IsRegular() {
+			return nil // a link or a device: never followed, never copied
 		}
 		in, err := os.Open(p)
 		if err != nil {
 			return err
 		}
 		defer in.Close()
-		out, err := os.OpenFile(target, os.O_CREATE|os.O_WRONLY|os.O_TRUNC, 0o600)
+		out, err := os.OpenFile(target, os.O_CREATE|os.O_EXCL|os.O_WRONLY, 0o600)
 		if err != nil {
 			return err
 		}
+		copied = append(copied, rel)
 		if _, err := io.Copy(out, in); err != nil {
 			out.Close()
 			return err
@@ -585,6 +618,27 @@ func copyTree(src, dst string) error {
 		}
 		return out.Close()
 	})
+	return copied, err
+}
+
+// removeCopies deletes, under root, exactly the files and (then empty) folders a copyTree listed: what it made
+// in the copy, or what it copied from the original. Anything else there stays.
+func removeCopies(root string, copied []string) {
+	for i := len(copied) - 1; i >= 0; i-- {
+		rel := copied[i]
+		p := filepath.Join(root, rel)
+		fi, err := os.Lstat(p)
+		if err != nil {
+			continue
+		}
+		if strings.HasSuffix(rel, string(filepath.Separator)) {
+			if fi.IsDir() {
+				os.Remove(p) // only when empty
+			}
+		} else if fi.Mode().IsRegular() {
+			os.Remove(p)
+		}
+	}
 }
 
 // Verify reads every downloaded file again and compares it with the checksum taken when it was downloaded; a file
