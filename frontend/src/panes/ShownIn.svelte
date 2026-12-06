@@ -1,0 +1,40 @@
+<!-- Settings → Shown in: whether GoobBar and GoobLink may show what's playing, and which of them are connected. -->
+<script>
+  import { SettingsPane, SettingsGroup, SettingsRow, Switch, Notice } from '@goobkit/ui'
+  import Cast from '@lucide/svelte/icons/cast'
+  import { settings, setSetting } from '../lib/settings.svelte.js'
+  import { music } from '../lib/music.svelte.js'
+
+  const consumers = $derived(music.source.consumers ?? [])
+</script>
+
+<SettingsPane title="Shown in">
+  <SettingsGroup footer="They can show the song and its lyrics, and play, pause or skip.">
+    <SettingsRow title="Show what's playing in GoobBar and GoobLink">
+      <Switch checked={settings.shareNowPlaying} onchange={(on) => setSetting('shareNowPlaying', on)} />
+    </SettingsRow>
+  </SettingsGroup>
+
+  {#if settings.shareNowPlaying}
+    {#if music.source.problem}
+      <Notice tone="warning">{music.source.problem}</Notice>
+    {:else}
+      <SettingsGroup title="Connected now">
+        {#if consumers.length}
+          {#each consumers as c (c.id)}
+            <div class="app"><Cast size={16} strokeWidth={2} aria-hidden="true" /><span>{c.name || 'A Goob app'}</span></div>
+          {/each}
+        {:else}
+          <p class="none">Nothing is connected right now.</p>
+        {/if}
+      </SettingsGroup>
+    {/if}
+  {/if}
+</SettingsPane>
+
+<style>
+  .app { display: flex; align-items: center; gap: var(--space-4); min-height: var(--row-height); padding: var(--space-3) var(--space-5); }
+  .app :global(svg) { color: var(--text-2); flex: none; }
+  .app span { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  .none { margin: 0; padding: var(--space-4) var(--space-5); color: var(--text-2); font-size: var(--text-md); }
+</style>

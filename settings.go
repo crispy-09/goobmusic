@@ -15,13 +15,13 @@ import (
 // (~/Library/Application Support/<name>/ on macOS, %AppData%\<name>\ on Windows, ~/.config/<name>/ on Linux),
 // owner-only. The UI reads them all at start and writes one key at a time; every window is told about changes.
 type Settings struct {
-	app    *application.App
+	app *application.App
 	// OnChange is told about every change after it is stored (the music core follows its own settings this way).
 	OnChange func(key string, value any)
-	path   string
-	mu     sync.Mutex // guards values
-	write  sync.Mutex // one Set at a time, from storing the value to telling the windows
-	values map[string]any
+	path     string
+	mu       sync.Mutex // guards values
+	write    sync.Mutex // one Set at a time, from storing the value to telling the windows
+	values   map[string]any
 }
 
 func NewSettings(folder string) (*Settings, error) {

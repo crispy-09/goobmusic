@@ -22,7 +22,9 @@ type Music struct {
 	c *core.Core
 }
 
-func ctx() (context.Context, context.CancelFunc) { return context.WithTimeout(context.Background(), 30*time.Second) }
+func ctx() (context.Context, context.CancelFunc) {
+	return context.WithTimeout(context.Background(), 30*time.Second)
+}
 
 func (m *Music) client() (*subsonic.Client, error) {
 	if cl := m.c.Client(); cl != nil {

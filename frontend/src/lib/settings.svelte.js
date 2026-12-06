@@ -8,6 +8,10 @@ import { Settings } from '../../bindings/goobmusic/index.js'
 export const defaults = {
   theme: 'system', // system | light | dark
   tray: true, // show the menu bar / tray icon
+  volume: 0.8, // 0..1; the player follows it (main.go reads the same default)
+  gapless: true, // start the next song with no gap
+  scrobble: true, // report plays to the server
+  shareNowPlaying: true, // serve as a media source for GoobBar and GoobLink
 }
 
 export const settings = $state({ ...defaults })
