@@ -70,7 +70,8 @@
     signedIn && (settings.panel === 'queue' || settings.panel === 'lyrics') && nav.overlay !== 'settings' &&
       !(nav.overlay === 'nowplaying' && settings.panel === 'lyrics'),
   )
-  const panelFloating = $derived(panelFloats || nav.overlay === 'nowplaying')
+  // Now Playing covers only the content column, so a docked queue stays beside it.
+  const panelFloating = $derived(panelFloats)
 
   // Toasts move up while the transport bar is shown.
   $effect(() => { document.documentElement.toggleAttribute('data-transport', signedIn) })
@@ -155,9 +156,9 @@
             <Empty text="This page isn't available." />
           {/if}
         {/if}
+        {#if nav.overlay === 'nowplaying' && signedIn}<NowPlayingView />{/if}
       </div>
       {#if panelOpen && !panelFloating}<RightPanel />{/if}
-      {#if nav.overlay === 'nowplaying' && signedIn}<NowPlayingView />{/if}
       {#if nav.overlay === 'settings'}<SettingsView onshortcuts={() => (shortcutsOpen = true)} />{/if}
       {#if panelOpen && panelFloating}<RightPanel overlay />{/if}
     </div>

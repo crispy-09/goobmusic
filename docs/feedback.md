@@ -32,3 +32,22 @@ Things found while building GoobMusic that belong to other repos. Each says what
 ## GoobKit `go/mediasource` (written in this session)
 
 - `Dial` with no allowlist checked the source against nothing and refused every source; found when the first signed consumer connected to signed GoobMusic. Fixed in GoobKit (`fd16b90`): no allowlist means the source's own id.
+
+## GoobKit components the window redesign had to build (candidates for the kit)
+
+- **VirtualList** (`components/VirtualList.svelte`): fixed-height rows, scrolls with its parent, `scrollToIndex`, load-more at the end; plus the roving keyboard focus that the song list, artist list and queue each reimplement.
+- **Shelf** (`components/ShelfSection.svelte` and the sideways rows in `AlbumGrid`): a title, "Show all", scroll arrows.
+- **PageHeader**: large cover, title, meta line, actions row, an optional tint from the artwork (a helper for the `color-mix` recipe would help).
+- **Media tile** (`AlbumTile`): cover with a hover play button, a playing badge and a ⋯ menu. **Skeleton** shapes.
+- **Top bar** (`TopBar`): back/forward, search field, trailing actions; `AppWindow` needs a way to inset it beside the traffic lights when the sidebar is narrow.
+- **Right panel** (`RightPanel`): tabs, close, docked or floating over the content in narrow windows.
+- **`SidebarItem` compact (icon-only) mode** with a tooltip, for narrow windows.
+- **`Menu` submenus**, or a picker-dialog pattern such as `AddToPlaylist`.
+- **A sortable settings list** (switch per row, drag, Alt+Up/Down, Space toggles), as in Home's settings.
+- **`tooltip`** gives a zero-size box on a `display: contents` wrapper; it could warn or fall back to the first child.
+- **`Transport`** still lacks the horizontal bar layout listed above; GoobMusic keeps its own transport bar.
+- **WebKit on macOS skips buttons with Tab** unless the system's keyboard navigation is on; keyboard-only paths need lists or fields to land on. Worth a line in GoobKit's README.
+
+## Suite theme adoption
+
+Adopted as the README describes (`theme.NewService`, `followSuiteTheme`, `AppearancePane embedded`, `seedFromImage` + `setLocalSeed` for "Whole app follows the song"). Nothing missing found. One note: an unsigned development build writes the theme to `~/Library/Application Support/Goob/config/` on its first start (the wallpaper's seed), a folder the signed apps don't use; `GOOB_CONFIG_DIR` avoids that when testing.
