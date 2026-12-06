@@ -50,12 +50,14 @@ func (m *Manager) scheduler() {
 }
 
 func (m *Manager) fill() {
+	// asked before taking m.mu: the owner answers under its own lock, and holds that lock while it calls File
+	online := m.o.Online()
 	m.mu.Lock()
 	defer m.mu.Unlock()
 	if m.ix == nil || m.moving {
 		return
 	}
-	if !m.o.Online() {
+	if !online {
 		if m.problem == "" {
 			m.problem = "offline"
 			m.changed("downloads")

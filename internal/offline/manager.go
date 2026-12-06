@@ -29,7 +29,9 @@ const Reserve = 1 << 30
 // Options set up a Manager.
 type Options struct {
 	Settings Settings
-	// Client is the server client (nil when signed out); Online says whether the server answers.
+	// Client is the server client (nil when signed out); Online says whether the server answers. Both are called
+	// without the manager's lock held, so they may take the owner's lock (the core holds its lock while it calls
+	// File).
 	Client func() *subsonic.Client
 	Online func() bool
 	// OnChange: "offline" when the kept songs changed, "downloads" when progress moved (at most a few times a
