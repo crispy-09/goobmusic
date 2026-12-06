@@ -1,5 +1,6 @@
-// GoobKit app template: an empty GoobKit window with a sidebar and a settings pane, a tray icon, and on macOS a
-// menu bar panel drawn with the same web UI. A new Goob app starts as a copy of this folder; see README.md.
+// GoobMusic: a music library and player for a Subsonic/Navidrome server, and a media source for GoobBar and
+// GoobLink. Started from GoobKit's app template: the window with a sidebar and settings, a tray icon, and on macOS a
+// menu bar panel drawn with the same web UI. The music itself is in internal/core.
 package main
 
 import (
@@ -8,6 +9,8 @@ import (
 	"os"
 	"runtime"
 	"slices"
+
+	"goobmusic/internal/core"
 
 	"github.com/wailsapp/wails/v3/pkg/application"
 	"github.com/wailsapp/wails/v3/pkg/events"
@@ -31,12 +34,58 @@ func main() {
 		log.Fatal(err)
 	}
 
+	var app *application.App
+	music, err := core.New(core.Options{
+		// GOOBMUSIC_AO picks mpv's audio output for development runs ("null": no sound at all)
+		AudioOutput: os.Getenv("GOOBMUSIC_AO"),
+		Volume:      settings.Float("volume", 0.8),
+		Gapless:     settings.Bool("gapless", true),
+		Scrobble:    settings.Bool("scrobble", true),
+		Keychain:    core.SystemKeychain{},
+		OnChange: func(what string) {
+			if app != nil {
+				app.Event.Emit("music:changed", what)
+			}
+		},
+		Logf: log.Printf,
+	})
+	if err != nil {
+		log.Fatal(err)
+	}
+	if settings.Bool("shareNowPlaying", true) {
+		music.StartSource(core.SourceOptions{}) // a problem is shown in the settings
+	}
+	settings.OnChange = func(key string, value any) {
+		on, _ := value.(bool)
+		switch key {
+		case "volume":
+			if v, ok := value.(float64); ok {
+				music.SetVolume(v)
+			}
+		case "gapless":
+			music.SetGapless(on)
+		case "scrobble":
+			music.SetScrobble(on)
+		case "shareNowPlaying":
+			if on {
+				music.StartSource(core.SourceOptions{})
+			} else {
+				music.StopSource()
+			}
+		}
+	}
+
 	var mainWindow *application.WebviewWindow
-	app := application.New(application.Options{
+	app = application.New(application.Options{
 		Name:        appName,
-		Description: "GoobKit app template",
-		Services:    []application.Service{application.NewService(settings)},
-		Assets:      application.AssetOptions{Handler: application.AssetFileServerFS(assets)},
+		Description: "Music library and player for a Subsonic server",
+		Services:    []application.Service{application.NewService(settings), application.NewService(&Music{c: music})},
+		Assets: application.AssetOptions{
+			Handler:    application.AssetFileServerFS(assets),
+			Middleware: coverMiddleware(music),
+		},
+		// Quitting takes GoobMusic off the Touch Bar and the phone at once (the descriptor and socket go first).
+		OnShutdown: music.Close,
 		Mac: application.MacOptions{
 			// The app keeps running in the menu bar / tray when its window is closed.
 			ApplicationShouldTerminateAfterLastWindowClosed: false,
@@ -52,10 +101,10 @@ func main() {
 	mainWindow = app.Window.NewWithOptions(application.WebviewWindowOptions{
 		Name:      "main",
 		Title:     appName,
-		Width:     880,
-		Height:    580,
-		MinWidth:  640,
-		MinHeight: 420,
+		Width:     1040,
+		Height:    680,
+		MinWidth:  760,
+		MinHeight: 480,
 		Hidden:    startHidden,
 		URL:       "/",
 		// Transparent, so the page's own background shows from the first frame (no white flash in dark mode).

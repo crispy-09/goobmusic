@@ -119,7 +119,16 @@ func New(o Options, onEvent func(Event)) (*Player, error) {
 		{"cache", "yes"}, {"demuxer-max-bytes", "64MiB"}, {"audio-client-name", "GoobMusic"},
 		{"user-agent", o.UserAgent}, {"volume", strconv.FormatFloat(clamp01(o.Volume)*100, 'f', 1, 64)},
 		{"volume-max", "100"}, {"replaygain", "no"}, {"resume-playback", "no"}, {"save-position-on-quit", "no"},
+		// mpv's built-in Lua scripts (console, stats, menus...) are for its own window: none of them is needed, and
+		// LuaJIT's JIT is refused under macOS's hardened runtime (the process is killed). Older libmpv versions
+		// lack some of these options; that is fine (see optional below).
+		{"osc", "no"}, {"load-console", "no"}, {"load-osd-console", "no"}, {"load-stats-overlay", "no"},
+		{"load-auto-profiles", "no"}, {"load-select", "no"}, {"load-commands", "no"}, {"load-positioning", "no"},
+		{"load-context-menu", "no"},
 	}
+	optional := map[string]bool{"audio-client-name": true, "msg-level": true, "osc": true, "load-console": true,
+		"load-osd-console": true, "load-stats-overlay": true, "load-auto-profiles": true, "load-select": true,
+		"load-commands": true, "load-positioning": true, "load-context-menu": true}
 	switch o.AudioOutput {
 	case "":
 	case "pcm":
@@ -131,7 +140,7 @@ func New(o Options, onEvent func(Event)) (*Player, error) {
 		opts = append(opts, [2]string{k, v})
 	}
 	for _, kv := range opts {
-		if err := m.setOption(kv[0], kv[1]); err != nil && kv[0] != "audio-client-name" && kv[0] != "msg-level" {
+		if err := m.setOption(kv[0], kv[1]); err != nil && !optional[kv[0]] {
 			m.destroy()
 			return nil, err
 		}

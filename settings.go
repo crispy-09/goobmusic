@@ -16,6 +16,8 @@ import (
 // owner-only. The UI reads them all at start and writes one key at a time; every window is told about changes.
 type Settings struct {
 	app    *application.App
+	// OnChange is told about every change after it is stored (the music core follows its own settings this way).
+	OnChange func(key string, value any)
 	path   string
 	mu     sync.Mutex // guards values
 	write  sync.Mutex // one Set at a time, from storing the value to telling the windows
@@ -62,6 +64,16 @@ func (s *Settings) Bool(key string, def bool) bool {
 	return def
 }
 
+// Float reads a stored number, or def if it isn't stored.
+func (s *Settings) Float(key string, def float64) float64 {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if v, ok := s.values[key].(float64); ok {
+		return v
+	}
+	return def
+}
+
 // Set stores one setting and tells every window, so the panel and the main window stay in step. `from` names the
 // window that made the change (any string it picks); the broadcast carries it, so that window can skip its own echo
 // (it already shows the value, and an echo arriving after a newer change would undo that change on screen).
@@ -82,6 +94,9 @@ func (s *Settings) Set(key string, value any, from string) error {
 	}
 	if s.app != nil {
 		s.app.Event.Emit("settings:changed", map[string]any{"key": key, "value": value, "from": from})
+	}
+	if s.OnChange != nil {
+		s.OnChange(key, value)
 	}
 	return nil
 }
