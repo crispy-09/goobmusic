@@ -271,11 +271,12 @@ func (q *Queue) indexOf(uid uint64) int {
 // IndexOf finds an item by uid, or -1.
 func (q *Queue) IndexOf(uid uint64) int { return q.indexOf(uid) }
 
-// Remove takes out the item at i. Removing the item playing makes the next one current (reported by the bool, so
-// the player can load it); at the end, the one before.
-func (q *Queue) Remove(i int) (currentChanged bool) {
+// Remove takes out the item at i. Removing the item playing moves on as `next` would (the media-source contract's
+// removeQueueItem): to the item after it, or at the end of the queue back to its start (with repeat, play goes on
+// there; without, the queue has ended: ended is true and the owner pauses, as at the queue's natural end).
+func (q *Queue) Remove(i int) (currentChanged, ended bool) {
 	if i < 0 || i >= len(q.items) {
-		return false
+		return false, false
 	}
 	uid := q.items[i].UID
 	q.items = slices.Delete(q.items, i, i+1)
@@ -293,11 +294,12 @@ func (q *Queue) Remove(i int) (currentChanged bool) {
 	case i == q.current:
 		currentChanged = true
 		if q.current >= len(q.items) {
-			q.current = len(q.items) - 1
+			q.current = 0
+			ended = q.repeat == RepeatOff
 		}
 	}
 	q.changed()
-	return currentChanged
+	return currentChanged, ended
 }
 
 // Clear empties the queue.

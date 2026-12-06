@@ -369,3 +369,19 @@ func TestOneLikesFlushAtATime(t *testing.T) {
 		c.SetLiked(s.ID, !r.mock.Starred(s.ID))
 	}
 }
+
+// Removing the last item while it plays goes on as `next` would: the queue has ended, so back to its start, paused.
+func TestRemoveLastPlayingItem(t *testing.T) {
+	f := setup(t)
+	songs := album(t, f.c, "al-1")
+	f.c.PlaySongs(songs, len(songs)-1)
+	waitFor(t, "playing", 5*time.Second, func() bool { s := f.c.p.Status(); return s.Loaded && !s.Paused })
+	q := f.c.Queue()
+	if err := f.c.RemoveItem(q.Items[len(songs)-1].UID); err != nil {
+		t.Fatal(err)
+	}
+	waitFor(t, "the start, paused", 5*time.Second, func() bool {
+		s := f.c.p.Status()
+		return f.c.Queue().Index == 0 && s.Paused
+	})
+}

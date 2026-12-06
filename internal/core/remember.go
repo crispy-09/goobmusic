@@ -376,7 +376,8 @@ func (c *Core) applyRefresh(gen uint64, details map[string]subsonic.Song, missin
 	curChanged := false
 	for i := c.q.Len() - 1; i >= 0; i-- {
 		if it, _ := c.q.At(i); missing[it.Song.ID] {
-			curChanged = c.q.Remove(i) || curChanged
+			changed, _ := c.q.Remove(i)
+			curChanged = changed || curChanged
 		}
 	}
 	if curChanged {

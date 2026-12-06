@@ -401,9 +401,10 @@ func (c *Core) RemoveItem(uid uint64) error {
 		c.mu.Unlock()
 		return errQueueChanged
 	}
-	cur := c.q.Remove(index)
+	cur, ended := c.q.Remove(index)
 	if cur {
-		paused := c.p.Status().Paused || c.loadedUID == 0
+		// on as next would; past the end the queue has ended: back to its start, paused (as when it plays out)
+		paused := c.p.Status().Paused || c.loadedUID == 0 || ended
 		c.loadLocked(0, paused)
 	} else {
 		c.followLocked()

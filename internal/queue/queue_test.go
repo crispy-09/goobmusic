@@ -101,15 +101,22 @@ func TestMoveKeepsCurrent(t *testing.T) {
 func TestRemove(t *testing.T) {
 	q := New(1)
 	q.Set(songs(4), 2)
-	if q.Remove(0) || q.Index() != 1 {
+	if c, _ := q.Remove(0); c || q.Index() != 1 {
 		t.Error("removing before the current item")
 	}
-	if !q.Remove(1) || q.Index() != 1 || ids(q)[1] != "s3" {
+	if c, end := q.Remove(1); !c || end || q.Index() != 1 || ids(q)[1] != "s3" {
 		t.Errorf("removing the current item moves to the next: %v %d", ids(q), q.Index())
 	}
-	if !q.Remove(1) || q.Index() != 0 {
-		t.Error("removing the last current item goes to the one before")
+	// the last item, playing: as next would, the queue has ended (back to its start), or wraps with repeat
+	if c, end := q.Remove(1); !c || !end || q.Index() != 0 {
+		t.Errorf("removing the last current item: %v %v %d", c, end, q.Index())
 	}
+	q.Set(songs(3), 2)
+	q.SetRepeat(RepeatAll)
+	if c, end := q.Remove(2); !c || end || q.Index() != 0 {
+		t.Errorf("removing the last current item with repeat: %v %v %d", c, end, q.Index())
+	}
+	q.Set(songs(1), 0)
 	q.Remove(0)
 	if q.Index() != -1 || q.Len() != 0 {
 		t.Error("empty")
