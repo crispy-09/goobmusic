@@ -9,6 +9,7 @@ import (
 	"os"
 	"runtime"
 	"slices"
+	"strings"
 	"sync"
 	"time"
 
@@ -31,12 +32,16 @@ var assets embed.FS
 func main() {
 	startHidden := slices.Contains(os.Args[1:], "--hidden") // used by autostart: start in the tray
 
-	// GOOBMUSIC_INSTANCE=dev runs a development copy beside an installed one: its own single-instance key and
-	// settings folder, a different window title, and never a media source (the installed copy keeps that role).
+	// GOOBMUSIC_INSTANCE=<name> (letters and digits) runs a development copy beside an installed one: its own
+	// single-instance key and settings folder ("GoobMusic <name>"), the name in the window title, and never a media
+	// source (the installed copy keeps that role).
 	title, uniqueID, folder := appName, appID, appSettings
-	dev := os.Getenv("GOOBMUSIC_INSTANCE") == "dev"
+	inst := os.Getenv("GOOBMUSIC_INSTANCE")
+	dev := inst != "" && !strings.ContainsFunc(inst, func(r rune) bool {
+		return !(r >= 'a' && r <= 'z' || r >= 'A' && r <= 'Z' || r >= '0' && r <= '9')
+	})
 	if dev {
-		title, uniqueID, folder = appName+" (development)", appID+".development", appSettings+" Development"
+		title, uniqueID, folder = appName+" ("+inst+")", appID+"."+inst, appSettings+" "+inst
 	}
 
 	settings, err := NewSettings(folder)
