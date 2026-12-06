@@ -289,10 +289,14 @@ func (m *Music) CreatePlaylist(name string, songIDs []string) (subsonic.Playlist
 	return p, err
 }
 
-// SetLiked stars or unstars a song.
-func (m *Music) SetLiked(songID string, on bool) error {
-	return m.change(func(c context.Context, cl *subsonic.Client) error { return cl.Star(c, on, songID) })
+// SetLiked likes or unlikes a song. While the server can't be reached the change is kept and sent later
+// (Queued); the window, the queue and the media source show it at once either way.
+func (m *Music) SetLiked(songID string, on bool) (core.LikeResult, error) {
+	return m.c.SetLiked(songID, on)
 }
+
+// Likes are the likes changed in this run, by song id; they win over the `starred` of fetched lists.
+func (m *Music) Likes() map[string]bool { return m.c.Likes() }
 
 // --- playing ---
 

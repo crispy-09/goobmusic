@@ -1,0 +1,87 @@
+package core
+
+import (
+	"math"
+	"time"
+)
+
+// Sound levels for consumers' visualisers (the contract's `levels`). The player's analysis is in mpv's filter
+// chain only while a consumer is subscribed (Config.LevelsListening); with nobody listening it isn't there and
+// nothing here runs. While someone listens and sound plays, levelsLoop reads the analysed frame for the position
+// being heard about 30 times a second and publishes it with `at` = when that frame's sound reaches the output.
+
+const levelsEvery = 35 * time.Millisecond // the library sends at most one per 1/30 s + 1 ms: a tick any faster loses every other
+
+// levelsListening is the source's LevelsListening: the first subscriber came (true) or the last went.
+func (c *Core) levelsListening(on bool) {
+	if err := c.p.SetLevels(on); err != nil {
+		c.opts.Logf("levels: %v", err)
+		return
+	}
+	c.mu.Lock()
+	c.levelsOn = on
+	start := on && !c.levelsRunning
+	if start {
+		c.levelsRunning = true
+	}
+	c.mu.Unlock()
+	if start {
+		go c.levelsLoop()
+	}
+	c.kickLevels()
+}
+
+// kickLevels wakes levelsLoop (the state changed: it may be playing now).
+func (c *Core) kickLevels() {
+	select {
+	case c.levelsKick <- struct{}{}:
+	default:
+	}
+}
+
+// levelsLoop publishes levels while they are wanted, and sleeps (no timer) while they aren't; it ends when
+// nobody listens any more.
+func (c *Core) levelsLoop() {
+	// a timer set again after each round, not a ticker: a late tick followed by an early one would be refused
+	t := time.NewTimer(levelsEvery)
+	defer t.Stop()
+	for {
+		c.mu.Lock()
+		src := c.src
+		if !c.levelsOn || src == nil { // decided under the lock levelsListening starts a loop under
+			c.levelsRunning = false
+			c.mu.Unlock()
+			return
+		}
+		c.mu.Unlock()
+		if !src.LevelsWanted() {
+			t.Stop()
+			select {
+			case <-c.quit:
+				return
+			case <-c.levelsKick:
+			}
+			t.Reset(levelsEvery)
+			continue
+		}
+		select {
+		case <-c.quit:
+			return
+		case <-t.C:
+		}
+		t.Reset(levelsEvery)
+		s := c.p.Status()
+		if !s.Loaded || s.Paused || s.Buffering || s.Rate <= 0 {
+			continue
+		}
+		now := time.Now()
+		pos := s.PositionNow(now)
+		bands, pts, ok := c.p.Levels(pos)
+		if !ok {
+			continue // just after a start or a seek: the analysis hasn't reached what is heard yet
+		}
+		// the frame's sound started at pts and was heard (pos − pts) / rate seconds ago
+		at := now.Add(-time.Duration(math.Max(0, pos-pts) / s.Rate * float64(time.Second)))
+		src.PublishLevels(at.UnixMilli(), bands)
+	}
+}

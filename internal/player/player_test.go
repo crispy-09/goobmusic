@@ -143,6 +143,12 @@ func dataChunk(t *testing.T, b []byte) []byte {
 // TestGaplessPCM plays three files of one continuous signal into mpv's PCM output and checks that the output
 // continues across the boundaries: no frame missing, none added.
 func TestGaplessPCM(t *testing.T) {
+	for _, lv := range levelModes {
+		t.Run(lv, func(t *testing.T) { gaplessPCM(t, lv) })
+	}
+}
+
+func gaplessPCM(t *testing.T, levels string) {
 	dir := t.TempDir()
 	n := rate // one second each
 	files := []string{filepath.Join(dir, "1.wav"), filepath.Join(dir, "2.wav"), filepath.Join(dir, "3.wav")}
@@ -156,11 +162,15 @@ func TestGaplessPCM(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	levelsAt(t, p, levels, 0)
 	if err := p.Load(Entry{UID: 1, URL: files[0]}, &Entry{UID: 2, URL: files[1]}, 0, false); err != nil {
 		t.Fatal(err)
 	}
 	r.wait(t, Started, 2, 10*time.Second)
+	levelsAt(t, p, levels, 2)
 	p.SetNext(&Entry{UID: 3, URL: files[2]})
+	r.wait(t, Started, 3, 10*time.Second)
+	levelsAt(t, p, levels, 4)
 	r.wait(t, Idle, 0, 10*time.Second)
 	p.Close()
 	data, err := os.ReadFile(out)

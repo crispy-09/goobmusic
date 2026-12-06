@@ -116,6 +116,10 @@ func (c *Core) contractState() ms.State {
 	c.mu.Lock()
 	np := c.nowPlayingLocked()
 	last := c.lastActive
+	var liked bool
+	if np.Song != nil {
+		liked = c.likedLocked(*np.Song)
+	}
 	c.mu.Unlock()
 	lat := 0.0 // mpv's time-pos already is what is heard (it accounts for audio still in the output)
 	st := ms.State{Playback: np.Playback, Position: np.Position, PositionAt: np.PositionAt, Rate: np.Rate,
@@ -125,6 +129,7 @@ func (c *Core) contractState() ms.State {
 	}
 	if np.Song != nil {
 		t := Track(*np.Song, np.Duration)
+		t.Liked = &liked // known for every song: the server sends `starred` with each, and changes made here win
 		st.Track = &t
 		st.Can = ms.Can{Play: np.Playback != ms.Playing, Pause: np.Playback == ms.Playing || np.Playback == ms.Buffering,
 			Next: np.CanNext, Previous: true, Seek: np.Duration > 0}
@@ -140,6 +145,7 @@ func (c *Core) publishState() {
 	c.changed("state")
 	if src := c.source(); src != nil {
 		src.PublishState(c.contractState())
+		c.kickLevels()
 	}
 }
 

@@ -95,9 +95,11 @@ func main() {
 		// the queue is kept in the user's settings folder (it holds song titles): never in the repo or the logs
 		QueueFile:     filepath.Join(filepath.Dir(settings.path), "queue.json"),
 		RememberQueue: settings.Bool("rememberQueue", true),
-		Keychain:      keychainFor(os.Getenv("GOOBMUSIC_KEYCHAIN"), dev),
-		Offline:       downloads,
-		DownloadsOff:  !settings.Bool("downloads", true),
+		// likes made while the server can't be reached, until they are sent (song ids only)
+		LikesFile:    filepath.Join(filepath.Dir(settings.path), "likes.json"),
+		Keychain:     keychainFor(os.Getenv("GOOBMUSIC_KEYCHAIN"), dev),
+		Offline:      downloads,
+		DownloadsOff: !settings.Bool("downloads", true),
 		OnChange: func(what string) {
 			if app != nil {
 				app.Event.Emit("music:changed", what)

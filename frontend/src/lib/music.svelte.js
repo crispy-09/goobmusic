@@ -4,7 +4,7 @@
 import { Events } from '@wailsio/runtime'
 import { toast } from '@goobkit/ui'
 import { Music } from '../../bindings/goobmusic/index.js'
-import { forgetLibrary } from './library.svelte.js'
+import { forgetLibrary, refreshLikes } from './library.svelte.js'
 import { errorText } from './util.js'
 import { nav } from './nav.svelte.js'
 import { settings, setSetting } from './settings.svelte.js'
@@ -78,6 +78,7 @@ const parts = {
   state: () => refresh('state', Music.NowPlaying, (v) => { music.np = v; kick() }),
   queue: () => refresh('queue', Music.Queue, (v) => { v.items ??= []; music.queue = v }),
   lyrics: () => refresh('lyrics', Music.Lyrics, (v) => (music.lyrics = v)),
+  likes: () => refreshLikes(),
   consumers: () => refresh('consumers', Music.SourceStatus, (v) => { v.consumers ??= []; music.source = v }),
   account: () =>
     refresh('account', Music.Account, (v) => {
@@ -94,7 +95,7 @@ export async function startMusic() {
   Events.On('music:changed', (e) => {
     const what = Array.isArray(e.data) ? e.data[0] : e.data
     parts[what]?.()
-    if (what === 'account') { parts.state(); parts.queue(); parts.lyrics() }
+    if (what === 'account') { parts.state(); parts.queue(); parts.lyrics(); parts.likes() }
   })
   await Promise.all(Object.values(parts).map((f) => f()))
   music.ready = true

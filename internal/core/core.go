@@ -30,13 +30,15 @@ type Options struct {
 	// Keychain stores the login; nil keeps it in memory only (tests).
 	Keychain Keychain
 	// OnChange is called (on its own goroutine, one call at a time) when something the UI shows changed:
-	// "state", "queue", "lyrics", "account", "consumers".
+	// "state", "queue", "lyrics", "likes", "account", "connection", "consumers".
 	OnChange func(what string)
 	Seed     uint64 // shuffle seed for tests; 0 random
 	// QueueFile is where the queue is kept between runs (in the user's settings folder); empty keeps nothing.
 	// RememberQueue is the user's switch for it.
 	QueueFile     string
 	RememberQueue bool
+	// LikesFile keeps likes made while the server couldn't be reached until they are sent (empty: memory only).
+	LikesFile string
 	// Offline holds the downloads (nil: none). The core plays downloaded songs from their files, uses their kept
 	// lyrics and covers, and keeps plays made while the server can't be reached for later.
 	Offline *offline.Manager
@@ -94,6 +96,9 @@ type Core struct {
 	lyricsFor    uint64                      // the queue uid the published lyrics are for
 	lyricsMissed uint64                      // the queue uid whose lyrics couldn't be fetched
 	listen       listening
+	likes        map[string]bool // likes changed here, by song id (see likes.go)
+	pendingLikes map[string]bool // of those, the ones waiting for the server
+	likesFileMu  sync.Mutex
 	scrobble     bool
 	gapless      bool
 
@@ -103,9 +108,13 @@ type Core struct {
 	confirming   chan struct{} // a ping checking a failed request is under way
 	netPoke      chan struct{}
 
-	src       *ms.Source
-	srcErr    error
-	consumers []ms.ConsumerInfo
+	src    *ms.Source
+	srcErr error
+	// sound levels (levels.go): someone listens, the loop runs, wake the loop
+	levelsOn      bool
+	levelsRunning bool
+	levelsKick    chan struct{}
+	consumers     []ms.ConsumerInfo
 
 	changes   chan string
 	quit      chan struct{}
@@ -119,7 +128,8 @@ func New(o Options) (*Core, error) {
 	}
 	c := &Core{opts: o, q: queue.New(o.Seed), lyrics: map[string]*subsonic.Lyrics{}, scrobble: o.Scrobble,
 		gapless: o.Gapless, changes: make(chan string, 64), quit: make(chan struct{}), openWait: map[uint64]chan error{},
-		online: true, netPoke: make(chan struct{}, 1), downloadsOff: o.DownloadsOff}
+		online: true, netPoke: make(chan struct{}, 1), downloadsOff: o.DownloadsOff,
+		likes: map[string]bool{}, pendingLikes: map[string]bool{}, levelsKick: make(chan struct{}, 1)}
 	c.rem.file, c.rem.remember = o.QueueFile, o.RememberQueue
 	p, err := player.New(player.Options{AudioOutput: o.AudioOutput, Volume: o.Volume, Gapless: o.Gapless}, c.playerEvent)
 	if err != nil {
@@ -135,6 +145,7 @@ func New(o Options) (*Core, error) {
 		}
 	}
 	c.offlineAccount()
+	c.loadLikes()
 	go c.notifier()
 	go c.ticker()
 	c.restoreSaved()
@@ -177,7 +188,7 @@ func (c *Core) notifier() {
 					break drain
 				}
 			}
-			for _, k := range []string{"account", "connection", "queue", "state", "lyrics", "consumers"} {
+			for _, k := range []string{"account", "connection", "queue", "state", "lyrics", "likes", "consumers"} {
 				if pending[k] && c.opts.OnChange != nil {
 					c.opts.OnChange(k)
 				}
@@ -237,16 +248,19 @@ func (c *Core) SignIn(ctx context.Context, server, user, password string) error 
 	other := old != nil && !sameAccount(old.Auth(), a)
 	if other { // another server or user: nothing of the old queue carries over
 		c.clearAllLocked()
+		c.forgetLikesLocked()
 	}
 	c.mu.Unlock()
 	if other {
 		c.p.Stop()
 		c.forgetFile()
+		c.saveLikes()
 		c.changed("queue")
 		c.publishAll()
 	}
 	c.setOnline(true)
 	c.offlineAccount()
+	c.loadLikes()
 	c.changed("account")
 	c.restoreSaved()
 	go c.syncDownloads()
@@ -291,9 +305,11 @@ func (c *Core) SignOut() error {
 	c.mu.Lock()
 	c.client = nil
 	c.clearAllLocked()
+	c.forgetLikesLocked() // likes not sent yet go with the login
 	c.mu.Unlock()
 	c.p.Stop()
 	c.forgetFile()
+	c.saveLikes()
 	c.offlineAccount() // the downloads stay on disk for the next sign-in
 	c.changed("account")
 	c.changed("queue")

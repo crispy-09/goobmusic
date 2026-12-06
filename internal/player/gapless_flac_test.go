@@ -16,13 +16,38 @@ import (
 // TestGaplessFLACStream plays five 2-second FLAC tracks of the mock server's Gapless Suite (one continuous
 // signal cut in pieces) from its stream URLs, records mpv's output and compares every frame with the signal.
 func TestGaplessFLACStream(t *testing.T) {
-	gaplessRun(t, func(cl *subsonic.Client, mock *mocksubsonic.Server, i int, id string) string { return cl.StreamURL(id) })
+	for _, lv := range levelModes {
+		t.Run(lv, func(t *testing.T) {
+			gaplessRun(t, lv, func(cl *subsonic.Client, mock *mocksubsonic.Server, i int, id string) string { return cl.StreamURL(id) })
+		})
+	}
+}
+
+// levelModes: the sound levels' analysis off, on from the start, and turned on and off again while playing (it
+// must not touch what is heard).
+var levelModes = []string{"off", "on", "toggled"}
+
+// levelsAt turns the levels on or off as mode says, when track i (1-based) starts (0: before the first).
+func levelsAt(t *testing.T, p *Player, mode string, i int) {
+	if mode == "off" || !LevelsSupported {
+		return
+	}
+	var err error
+	switch {
+	case mode == "on" && i == 0, mode == "toggled" && i == 2:
+		err = p.SetLevels(true)
+	case mode == "toggled" && i == 4:
+		err = p.SetLevels(false)
+	}
+	if err != nil {
+		t.Fatal(err)
+	}
 }
 
 // TestGaplessLocalAndStream: downloaded files (played from disk) and streamed songs, alternating, join the same
 // way (offline playback mixes them).
 func TestGaplessLocalAndStream(t *testing.T) {
-	gaplessRun(t, func(cl *subsonic.Client, mock *mocksubsonic.Server, i int, id string) string {
+	gaplessRun(t, "on", func(cl *subsonic.Client, mock *mocksubsonic.Server, i int, id string) string {
 		if i%2 == 0 {
 			return mock.SongFile(id)
 		}
@@ -30,7 +55,7 @@ func TestGaplessLocalAndStream(t *testing.T) {
 	})
 }
 
-func gaplessRun(t *testing.T, urlFor func(cl *subsonic.Client, mock *mocksubsonic.Server, i int, id string) string) {
+func gaplessRun(t *testing.T, levels string, urlFor func(cl *subsonic.Client, mock *mocksubsonic.Server, i int, id string) string) {
 	if testing.Short() {
 		t.Skip("generates the mock library")
 	}
@@ -53,11 +78,13 @@ func gaplessRun(t *testing.T, urlFor func(cl *subsonic.Client, mock *mocksubsoni
 		t.Fatal(err)
 	}
 	e := func(i int) *Entry { return &Entry{UID: uint64(i + 1), URL: urlFor(cl, mock, i, ids[i])} }
+	levelsAt(t, p, levels, 0)
 	if err := p.Load(*e(0), e(1), 0, false); err != nil {
 		t.Fatal(err)
 	}
 	for i := 1; i < tracks; i++ {
 		r.wait(t, Started, uint64(i+1), 15*time.Second)
+		levelsAt(t, p, levels, i+1)
 		if i+1 < tracks {
 			p.SetNext(e(i + 1))
 		} else {
@@ -65,6 +92,15 @@ func gaplessRun(t *testing.T, urlFor func(cl *subsonic.Client, mock *mocksubsoni
 		}
 	}
 	r.wait(t, Idle, 0, 15*time.Second)
+	if levels == "on" && LevelsSupported {
+		p.lv.mu.Lock()
+		n := len(p.lv.frames)
+		p.lv.mu.Unlock()
+		t.Logf("levels: %d analysed frames kept", n)
+		if n == 0 {
+			t.Errorf("the analysis was on but produced nothing")
+		}
+	}
 	p.Close()
 	data, err := os.ReadFile(out)
 	if err != nil {

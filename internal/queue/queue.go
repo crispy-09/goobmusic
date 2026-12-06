@@ -306,6 +306,24 @@ func (q *Queue) Clear() {
 	q.changed()
 }
 
+// ClearAfter removes every item after the one playing (all of them when nothing is current); what plays carries
+// on. It reports whether anything was removed.
+func (q *Queue) ClearAfter() bool {
+	if q.current+1 >= len(q.items) {
+		return false
+	}
+	gone := map[uint64]bool{}
+	for _, it := range q.items[q.current+1:] {
+		gone[it.UID] = true
+	}
+	q.items = q.items[:q.current+1]
+	if q.shuffle {
+		q.original = slices.DeleteFunc(q.original, func(u uint64) bool { return gone[u] })
+	}
+	q.changed()
+	return true
+}
+
 // SetShuffle turns shuffle on or off. On: the items after the one playing are shuffled (what has played stays).
 // Off: they go back to their order from before, so turning it on and off again restores the queue.
 func (q *Queue) SetShuffle(on bool) {

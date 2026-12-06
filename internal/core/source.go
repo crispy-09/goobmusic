@@ -3,6 +3,7 @@ package core
 import (
 	"bytes"
 	"context"
+	"errors"
 	"image"
 	"image/color"
 	"image/jpeg"
@@ -17,12 +18,19 @@ import (
 	"unicode"
 
 	ms "goobkit/mediasource"
+	"goobmusic/internal/player"
 	"goobmusic/internal/subsonic"
 )
 
-// Capabilities are everything the core can do.
-var Capabilities = []string{ms.CapPlay, ms.CapPause, ms.CapNext, ms.CapPrevious, ms.CapSeek, ms.CapQueue, ms.CapLyrics,
-	ms.CapArtwork, ms.CapPlayItems, ms.CapShuffle, ms.CapRepeat, ms.CapVolume, ms.CapRate}
+// Capabilities are everything the core can do (sound levels where the player can measure them).
+var Capabilities = func() []string {
+	caps := []string{ms.CapPlay, ms.CapPause, ms.CapNext, ms.CapPrevious, ms.CapSeek, ms.CapQueue, ms.CapLyrics,
+		ms.CapArtwork, ms.CapPlayItems, ms.CapShuffle, ms.CapRepeat, ms.CapVolume, ms.CapRate, ms.CapLike, ms.CapQueueEdit}
+	if player.LevelsSupported {
+		caps = append(caps, ms.CapLevels)
+	}
+	return caps
+}()
 
 // SourceOptions override how the source serves (tests: a folder and a checker for unsigned builds).
 type SourceOptions struct {
@@ -46,6 +54,7 @@ func (c *Core) StartSource(o SourceOptions) error {
 	c.mu.Unlock()
 	src, err := ms.Serve(ms.Config{ID: SourceID, Name: "GoobMusic", Kind: ms.KindLibrary, Capabilities: Capabilities,
 		Handler: handler{c}, Folder: o.Folder, Checker: o.Checker, Consumers: o.Consumers, Logf: c.opts.Logf,
+		LevelsListening: c.levelsListening,
 		ConsumersChanged: func(list []ms.ConsumerInfo) {
 			c.mu.Lock()
 			c.consumers = list
@@ -70,9 +79,15 @@ func (c *Core) StopSource() {
 	c.mu.Lock()
 	src := c.src
 	c.src, c.srcErr, c.consumers = nil, nil, nil
+	wasLevels := c.levelsOn
+	c.levelsOn = false
 	c.mu.Unlock()
 	if src != nil {
 		src.Close()
+	}
+	if wasLevels { // nobody can listen any more: the analysis leaves the filter chain
+		c.p.SetLevels(false)
+		c.kickLevels()
 	}
 	c.changed("consumers")
 }
@@ -132,6 +147,14 @@ func (h handler) Command(ctx context.Context, cmd ms.Command) (map[string]any, e
 		c.SetRate(cmd.Rate)
 	case "playQueueItem":
 		return nil, c.playQueueItem(cmd.Index, cmd.ItemID)
+	case "setLiked":
+		return nil, c.setLikedCommand(cmd.Liked, cmd.TrackID)
+	case "moveQueueItem":
+		return nil, c.editQueueItem(cmd.Index, cmd.ItemID, func(uid uint64) error { return c.MoveItem(uid, cmd.To) }, cmd.To)
+	case "removeQueueItem":
+		return nil, c.editQueueItem(cmd.Index, cmd.ItemID, c.RemoveItem, -1)
+	case "clearQueue":
+		c.ClearUpcoming()
 	case "playItems":
 		r, err := c.PlayItems(ctx, *cmd.PlayItems)
 		if err != nil {
@@ -157,6 +180,45 @@ func (c *Core) playQueueItem(index int, itemID string) error {
 	c.loadLocked(0, false)
 	c.mu.Unlock()
 	c.trackChanged()
+	return nil
+}
+
+// setLikedCommand likes or unlikes the song playing; with trackID, only if that is still the song playing.
+func (c *Core) setLikedCommand(liked bool, trackID string) error {
+	c.mu.Lock()
+	it, ok := c.q.Current()
+	c.mu.Unlock()
+	if !ok {
+		return ms.Errorf(ms.CodeInvalid, "Nothing is playing")
+	}
+	if trackID != "" && it.Song.ID != trackID {
+		return ms.Errorf(ms.CodeStale, "The song has changed")
+	}
+	if _, err := c.SetLiked(it.Song.ID, liked); err != nil {
+		if errors.Is(err, errSignedOut) {
+			return ms.Errorf(ms.CodeNotFound, "GoobMusic isn't signed in to a server")
+		}
+		return ms.Errorf(ms.CodeInternal, err.Error())
+	}
+	return nil
+}
+
+// editQueueItem runs edit on the item at index if it still is itemID (`stale` if not; `invalid` for a `to`
+// outside the queue). The window's own edits do the work, by the item's uid.
+func (c *Core) editQueueItem(index int, itemID string, edit func(uid uint64) error, to int) error {
+	c.mu.Lock()
+	it, ok := c.q.At(index)
+	n := c.q.Len()
+	c.mu.Unlock()
+	if !ok || it.Song.ID != itemID {
+		return ms.Errorf(ms.CodeStale, "The queue has changed")
+	}
+	if to != -1 && (to < 0 || to >= n) {
+		return ms.Errorf(ms.CodeInvalid, "That place isn't in the queue")
+	}
+	if err := edit(it.UID); err != nil {
+		return ms.Errorf(ms.CodeStale, "The queue has changed")
+	}
 	return nil
 }
 

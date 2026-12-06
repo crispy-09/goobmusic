@@ -183,7 +183,14 @@ func sampleAt(s *song, i int64) (l, r int16) {
 	if s.Kind == audioGapless {
 		return gaplessSample(int64(s.GaplessIndex)*GaplessFrames + i)
 	}
-	v := amplitude * math.Sin(2*math.Pi*s.Freq*float64(i)/SampleRate)
+	var v float64
+	if s.Kind == audioSweep {
+		secs := float64(s.Frames) / SampleRate
+		k := math.Log(SweepTo / SweepFrom)
+		v = amplitude * math.Sin(2*math.Pi*SweepFrom*secs/k*(math.Exp(k*float64(i)/SampleRate/secs)-1))
+	} else {
+		v = amplitude * math.Sin(2*math.Pi*s.Freq*float64(i)/SampleRate)
+	}
 	// 10 ms fades so tracks start and end at silence.
 	const fade = SampleRate / 100
 	if i < fade {

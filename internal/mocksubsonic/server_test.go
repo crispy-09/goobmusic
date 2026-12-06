@@ -211,7 +211,7 @@ func TestArtists(t *testing.T) {
 	}
 
 	ar := obj(ok(t, "getArtist", "id", "ar-2")["artist"])
-	if ar["name"] != "Instrumental Unit" || num(ar["albumCount"]) != 2 || len(arr(ar["album"])) != 2 || ar["starred"] == nil {
+	if ar["name"] != "Instrumental Unit" || num(ar["albumCount"]) != 3 || len(arr(ar["album"])) != 3 || ar["starred"] == nil {
 		t.Errorf("getArtist ar-2: %v", ar)
 	}
 }
@@ -308,8 +308,8 @@ func TestAlbumListPaging(t *testing.T) {
 			names = append(names, strings.ToLower(str(a["name"])))
 		}
 	}
-	if len(seen) != 16 {
-		t.Errorf("paged %d albums, want 16", len(seen))
+	if len(seen) != 17 {
+		t.Errorf("paged %d albums, want 17", len(seen))
 	}
 	for i := 1; i < len(names); i++ {
 		if names[i-1] > names[i] {
@@ -321,7 +321,7 @@ func TestAlbumListPaging(t *testing.T) {
 		t.Errorf("default size gave %d", len(def))
 	}
 	big := objs(obj(ok(t, "getAlbumList2", "type", "random", "size", "1000")["albumList2"])["album"])
-	if len(big) != 16 {
+	if len(big) != 17 {
 		t.Errorf("random size 1000 gave %d", len(big))
 	}
 	for _, typ := range []string{"alphabeticalByArtist", "recent", "frequent", "starred"} {
@@ -373,7 +373,7 @@ func TestSearch3(t *testing.T) {
 		}
 	}
 	sr = obj(ok(t, "search3", "query", "")["searchResult3"])
-	if len(arr(sr["artist"])) != 6 || len(arr(sr["album"])) != 16 || len(arr(sr["song"])) != 20 {
+	if len(arr(sr["artist"])) != 6 || len(arr(sr["album"])) != 17 || len(arr(sr["song"])) != 20 {
 		t.Errorf("default counts: %d %d %d", len(arr(sr["artist"])), len(arr(sr["album"])), len(arr(sr["song"])))
 	}
 	sr = obj(ok(t, "search3", "query", "filler", "albumCount", "5", "albumOffset", "10")["searchResult3"])

@@ -192,3 +192,26 @@ func TestRestoreBroken(t *testing.T) {
 		t.Fatalf("empty: index %d", q.Index())
 	}
 }
+
+func TestClearAfter(t *testing.T) {
+	q := New(1)
+	q.Set(songs(6), 2)
+	q.SetShuffle(true)
+	cur, _ := q.Current()
+	if !q.ClearAfter() {
+		t.Fatal("nothing removed")
+	}
+	if q.Len() != q.Index()+1 {
+		t.Fatalf("%d items left with index %d", q.Len(), q.Index())
+	}
+	if now, _ := q.Current(); now.UID != cur.UID {
+		t.Fatal("the current item changed")
+	}
+	if q.ClearAfter() {
+		t.Fatal("removed again")
+	}
+	q.SetShuffle(false) // the original order knows only the items left
+	if q.Len() != q.Index()+1 {
+		t.Fatalf("%d items after shuffle off, index %d", q.Len(), q.Index())
+	}
+}

@@ -79,12 +79,34 @@ export function forgetLibrary() {
   for (const k of Object.keys(likes)) delete likes[k]
 }
 
-/** Likes or unlikes a song on the server; shown at once, put back with a toast if the server says no. */
+/** Go's likes (changed here, by the window or a consumer such as GoobBar) win over the fetched lists. */
+export async function refreshLikes() {
+  try {
+    const all = await Music.Likes()
+    let changed = false
+    for (const [id, on] of Object.entries(all ?? {})) {
+      if (likes[id] !== on) { likes[id] = on; changed = true }
+    }
+    if (changed) forget('liked')
+  } catch {
+    // the next change brings them
+  }
+}
+
+/**
+ * Likes or unlikes a song; shown at once, put back with a toast if the server says no. While the server can't be
+ * reached the change is kept and sent when it answers (a calm toast says so once).
+ */
+let toldQueued = false
 export async function setLiked(song, on) {
   likes[song.id] = on
   try {
-    await Music.SetLiked(song.id, on)
+    const r = await Music.SetLiked(song.id, on)
     forget('liked')
+    if (r?.queued && !toldQueued) {
+      toldQueued = true
+      toast('Saved here. It reaches the server when the server can be reached again.')
+    }
     return true
   } catch (e) {
     likes[song.id] = !on

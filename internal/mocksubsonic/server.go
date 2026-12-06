@@ -187,6 +187,12 @@ func (s *Server) GaplessAlbum() (id string, trackIDs []string) {
 	return s.lib.gapless.ID, trackIDs
 }
 
+// Starred says whether a song, album or artist is liked on the mock.
+func (s *Server) Starred(id string) bool { return s.isStarred(id) }
+
+// SweepSong is the id of the Test Tones sweep (SweepFrom to SweepTo Hz over SweepSecs seconds).
+func (s *Server) SweepSong() string { return s.lib.sweep.ID }
+
 func (s *Server) serveREST(w http.ResponseWriter, r *http.Request) {
 	name := strings.TrimSuffix(strings.TrimPrefix(r.URL.Path, "/rest/"), ".view")
 	s.mu.Lock()

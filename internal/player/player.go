@@ -105,6 +105,7 @@ type Player struct {
 	resync   *time.Timer
 	// Drift is the largest correction the clock check has made (seconds), for measurements.
 	maxCorrection float64
+	lv            levels
 }
 
 // New starts mpv with no video, no terminal, no scripts and no config files of the user's.
@@ -211,6 +212,7 @@ func (p *Player) Close() {
 	p.m.wakeup()
 	<-p.done
 	p.m.destroy()
+	p.closeLevels()
 }
 
 // Status is the current status.

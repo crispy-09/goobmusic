@@ -25,6 +25,14 @@ type audioKind int
 const (
 	audioTone    audioKind = iota // a quiet sine at freq
 	audioGapless                  // part of the continuous gapless signal
+	audioSweep                    // a sine sweeping from SweepFrom to SweepTo Hz (sound levels)
+)
+
+// The Test Tones album's sweep: an exponential sine sweep over the song's length, for checking sound levels.
+const (
+	SweepFrom = 40.0
+	SweepTo   = 16000.0
+	SweepSecs = 8
 )
 
 type artist struct {
@@ -108,6 +116,7 @@ type library struct {
 	playlistByID map[string]*playlist
 
 	gapless *album
+	sweep   *song
 }
 
 var baseTime = time.Date(2024, 1, 1, 12, 0, 0, 0, time.UTC)
@@ -258,6 +267,12 @@ func buildLibrary() *library {
 			k++
 		}
 	}
+
+	// 6. Test Tones: a sine sweep, low to high
+	tones := addAlbum(unit, "Test Tones", 2022, "Test Signal")
+	sw := addSong(tones, "Sweep", SweepSecs, 0)
+	sw.Kind = audioSweep
+	lib.sweep = sw
 
 	// Playlists
 	addPlaylist := func(name, comment string, entries []*song) {

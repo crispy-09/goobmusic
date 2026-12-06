@@ -142,7 +142,7 @@ func (c *Core) pokeWatcher() {
 func (c *Core) watcher() {
 	c.CheckServer()
 	if c.Online() {
-		go c.syncDownloads()
+		go c.reconnected() // likes and plays kept from an earlier run, then the downloads
 	}
 	ping := time.NewTicker(pingEvery)
 	defer ping.Stop()
@@ -167,13 +167,15 @@ func (c *Core) watcher() {
 
 // reconnected: the server answers again.
 func (c *Core) reconnected() {
-	if c.opts.Offline == nil {
-		return
-	}
 	if cl := c.Client(); cl != nil {
 		ctx, cancel := context.WithTimeout(context.Background(), 2*time.Minute)
-		if n := c.opts.Offline.FlushScrobbles(ctx, cl); n > 0 {
-			c.opts.Logf("sent %d plays made offline", n)
+		if n := c.flushLikes(ctx, cl); n > 0 {
+			c.opts.Logf("sent %d likes made offline", n)
+		}
+		if c.opts.Offline != nil {
+			if n := c.opts.Offline.FlushScrobbles(ctx, cl); n > 0 {
+				c.opts.Logf("sent %d plays made offline", n)
+			}
 		}
 		cancel()
 	}

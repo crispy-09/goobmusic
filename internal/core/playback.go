@@ -458,6 +458,19 @@ func (c *Core) ClearQueue() SavedQueue {
 	return saved
 }
 
+// ClearUpcoming removes everything after the song playing; it carries on (a consumer's clearQueue).
+func (c *Core) ClearUpcoming() {
+	c.mu.Lock()
+	ok := c.q.ClearAfter()
+	if ok {
+		c.followLocked()
+	}
+	c.mu.Unlock()
+	if ok {
+		c.queueChanged()
+	}
+}
+
 // SetShuffle turns shuffle on or off.
 func (c *Core) SetShuffle(on bool) {
 	c.mu.Lock()
