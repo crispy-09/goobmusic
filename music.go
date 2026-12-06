@@ -26,6 +26,8 @@ type Music struct {
 	downloadsOn func() bool
 	settings    *Settings
 	appFolder   string
+	// canTellMetered: the system says whether the network is metered (the switch in Settings > Downloads)
+	canTellMetered bool
 }
 
 func ctx() (context.Context, context.CancelFunc) {
@@ -288,6 +290,9 @@ func (m *Music) CreatePlaylist(name string, songIDs []string) (subsonic.Playlist
 	})
 	return p, err
 }
+
+// CanTellMetered says whether this system tells metered networks apart (Settings > Downloads shows the switch).
+func (m *Music) CanTellMetered() bool { return m.canTellMetered }
 
 // SetLiked likes or unlikes a song. While the server can't be reached the change is kept and sent later
 // (Queued); the window, the queue and the media source show it at once either way.

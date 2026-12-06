@@ -109,7 +109,7 @@
             </div>
           {/each}
           {#if st.waiting > st.active.length}
-            <p class="quiet">{plural(st.waiting - st.active.length, 'more song')} to go{st.paused ? ' (paused)' : ''}.</p>
+            <p class="quiet">{plural(st.waiting - st.active.length, 'more song')} to go{st.paused ? ' (paused)' : st.metered ? ' (waiting for an unmetered network)' : ''}.</p>
           {/if}
         </section>
       {/if}

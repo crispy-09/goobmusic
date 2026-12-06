@@ -16,6 +16,7 @@ import (
 	"time"
 
 	"goobmusic/internal/core"
+	"goobmusic/internal/netpath"
 	"goobmusic/internal/offline"
 	"goobmusic/internal/subsonic"
 
@@ -83,6 +84,14 @@ func main() {
 		},
 		Logf: log.Printf,
 	})
+	// Downloads wait while the network is metered (a hotspot, cellular, Low Data Mode) if the user asked for that
+	// (Settings > Downloads); only where the system can tell (macOS).
+	var meteredNow atomic.Bool
+	stopNet, canTellMetered := netpath.Watch(func(m bool) {
+		meteredNow.Store(m)
+		downloads.SetMetered(m && settings.Bool("downloadUnmetered", false))
+	})
+	defer stopNet()
 	if settings.Bool("downloadPaused", false) {
 		downloads.Pause("", true)
 	}
@@ -132,6 +141,8 @@ func main() {
 			music.SetScrobble(on)
 		case "downloads":
 			music.SetDownloads(on)
+		case "downloadUnmetered":
+			downloads.SetMetered(on && meteredNow.Load())
 		case "downloadFolder", "downloadFormat", "downloadBitrate", "downloadLimit":
 			downloads.Configure(downloadSettings(settings, folder))
 		case "shareNowPlaying":
@@ -150,7 +161,7 @@ func main() {
 	app = application.New(application.Options{
 		Name:        appName,
 		Description: "Music library and player for a Subsonic server",
-		Services: []application.Service{application.NewService(settings), application.NewService(&Music{c: music, off: downloads, settings: settings, appFolder: folder,
+		Services: []application.Service{application.NewService(settings), application.NewService(&Music{c: music, off: downloads, settings: settings, appFolder: folder, canTellMetered: canTellMetered,
 			downloadsOn: func() bool { return settings.Bool("downloads", true) }}), application.NewService(suiteTheme)},
 		Assets: application.AssetOptions{
 			Handler:    application.AssetFileServerFS(assets),

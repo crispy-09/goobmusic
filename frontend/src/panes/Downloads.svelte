@@ -6,6 +6,10 @@ much is used), whether new downloads follow the server, and checking or removing
   import { dl, downloads, bytes } from '../lib/downloads.svelte.js'
   import { navigate } from '../lib/nav.svelte.js'
   import { plural } from '../lib/util.js'
+  import { Music } from '../../bindings/goobmusic/index.js'
+
+  let canTellMetered = $state(false)
+  Music.CanTellMetered().then((v) => (canTellMetered = v)).catch(() => {})
 
   const formats = [
     { value: 'original', label: 'Original files' },
@@ -62,6 +66,13 @@ much is used), whether new downloads follow the server, and checking or removing
         </SettingsRow>
       {/if}
     </SettingsGroup>
+    {#if canTellMetered}
+      <SettingsGroup title="Network">
+        <SettingsRow title="Wait for an unmetered network" description={st.metered ? 'Downloads are waiting: this network is metered.' : 'Downloads wait while this computer uses a metered network, such as a phone’s hotspot or Low Data Mode, and go on once it doesn’t.'}>
+          <Switch checked={!!settings.downloadUnmetered} onchange={(v) => setSetting('downloadUnmetered', v)} />
+        </SettingsRow>
+      </SettingsGroup>
+    {/if}
     <SettingsGroup title="Keeping up to date">
       <SettingsRow title="Keep new downloads in step" description="Albums, playlists and liked songs you download from now on also fetch songs added on the server and drop removed ones. Each has its own switch in its header.">
         <Switch checked={settings.downloadKeep !== false} onchange={(v) => setSetting('downloadKeep', v)} />
