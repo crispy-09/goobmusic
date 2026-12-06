@@ -16,6 +16,21 @@ import (
 // TestGaplessFLACStream plays five 2-second FLAC tracks of the mock server's Gapless Suite (one continuous
 // signal cut in pieces) from its stream URLs, records mpv's output and compares every frame with the signal.
 func TestGaplessFLACStream(t *testing.T) {
+	gaplessRun(t, func(cl *subsonic.Client, mock *mocksubsonic.Server, i int, id string) string { return cl.StreamURL(id) })
+}
+
+// TestGaplessLocalAndStream: downloaded files (played from disk) and streamed songs, alternating, join the same
+// way (offline playback mixes them).
+func TestGaplessLocalAndStream(t *testing.T) {
+	gaplessRun(t, func(cl *subsonic.Client, mock *mocksubsonic.Server, i int, id string) string {
+		if i%2 == 0 {
+			return mock.SongFile(id)
+		}
+		return cl.StreamURL(id)
+	})
+}
+
+func gaplessRun(t *testing.T, urlFor func(cl *subsonic.Client, mock *mocksubsonic.Server, i int, id string) string) {
 	if testing.Short() {
 		t.Skip("generates the mock library")
 	}
@@ -37,7 +52,7 @@ func TestGaplessFLACStream(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	e := func(i int) *Entry { return &Entry{UID: uint64(i + 1), URL: cl.StreamURL(ids[i])} }
+	e := func(i int) *Entry { return &Entry{UID: uint64(i + 1), URL: urlFor(cl, mock, i, ids[i])} }
 	if err := p.Load(*e(0), e(1), 0, false); err != nil {
 		t.Fatal(err)
 	}
