@@ -105,14 +105,11 @@ func (m *Music) Album(id string) (AlbumPage, error) {
 	return AlbumPage{a, s}, err
 }
 
-func (m *Music) Playlists() ([]subsonic.Playlist, error) {
-	cl, err := m.client()
-	if err != nil {
-		return nil, err
-	}
+// Playlists lists the user's own playlists, or with shared also those other users made public.
+func (m *Music) Playlists(shared bool) ([]subsonic.Playlist, error) {
 	c, cancel := ctx()
 	defer cancel()
-	return cl.Playlists(c)
+	return m.c.Playlists(c, shared)
 }
 
 func (m *Music) Playlist(id string) (PlaylistPage, error) {
@@ -269,15 +266,20 @@ func (m *Music) SetLiked(songID string, on bool) error {
 // --- playing ---
 
 func (m *Music) PlaySongs(songs []subsonic.Song, start int) error { return m.c.PlaySongs(songs, start) }
-func (m *Music) Enqueue(songs []subsonic.Song, next bool) error   { return m.c.Enqueue(songs, next) }
-func (m *Music) Play()                                            { m.c.Play() }
-func (m *Music) Pause()                                           { m.c.Pause() }
-func (m *Music) TogglePlay()                                      { m.c.TogglePlay() }
-func (m *Music) Next()                                            { m.c.Next() }
-func (m *Music) Previous()                                        { m.c.Previous() }
-func (m *Music) Seek(pos float64)                                 { m.c.Seek(pos) }
-func (m *Music) SetShuffle(on bool)                               { m.c.SetShuffle(on) }
-func (m *Music) SetRepeat(mode string)                            { m.c.SetRepeat(mode) }
+
+// PlaySongsFrom is PlaySongs for the songs of an album, playlist or artist (view "album", "playlist" or "artist").
+func (m *Music) PlaySongsFrom(songs []subsonic.Song, start int, origin *core.Origin) error {
+	return m.c.PlaySongsFrom(songs, start, origin)
+}
+func (m *Music) Enqueue(songs []subsonic.Song, next bool) error { return m.c.Enqueue(songs, next) }
+func (m *Music) Play()                                          { m.c.Play() }
+func (m *Music) Pause()                                         { m.c.Pause() }
+func (m *Music) TogglePlay()                                    { m.c.TogglePlay() }
+func (m *Music) Next()                                          { m.c.Next() }
+func (m *Music) Previous()                                      { m.c.Previous() }
+func (m *Music) Seek(pos float64)                               { m.c.Seek(pos) }
+func (m *Music) SetShuffle(on bool)                             { m.c.SetShuffle(on) }
+func (m *Music) SetRepeat(mode string)                          { m.c.SetRepeat(mode) }
 
 // Queue edits name the item by its uid (QueueView.items[].UID), so an edit can't hit another song when the queue
 // changed meanwhile; they fail with "The queue has changed" when the item is gone.

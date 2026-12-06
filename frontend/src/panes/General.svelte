@@ -27,6 +27,12 @@
     </SettingsRow>
   </SettingsGroup>
 
+  <SettingsGroup title="Playlists">
+    <SettingsRow title="Show playlists shared by others" description="Also lists playlists other users of the server made public, in the sidebar, Playlists and Home. Off shows only your own.">
+      <Switch checked={settings.sharedPlaylists} onchange={(on) => setSetting('sharedPlaylists', on)} />
+    </SettingsRow>
+  </SettingsGroup>
+
   <SettingsGroup title="Startup">
     <SettingsRow title="Open at login">
       <Switch bind:checked={atLogin} onchange={setAtLogin} />

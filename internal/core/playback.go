@@ -196,8 +196,13 @@ func (c *Core) failedLocked(e player.Event, cutShort bool) {
 
 // --- commands (from the window and from consumers alike) ---
 
-// PlaySongs replaces the queue with songs and plays from start.
+// PlaySongs replaces the queue with songs and plays from start; the queue has no known origin.
 func (c *Core) PlaySongs(songs []subsonic.Song, start int) error {
+	return c.PlaySongsFrom(songs, start, nil)
+}
+
+// PlaySongsFrom is PlaySongs for songs of an album, playlist or artist (origin; nil when not known).
+func (c *Core) PlaySongsFrom(songs []subsonic.Song, start int, origin *Origin) error {
 	if len(songs) == 0 {
 		return nil
 	}
@@ -208,6 +213,7 @@ func (c *Core) PlaySongs(songs []subsonic.Song, start int) error {
 	}
 	c.q.Set(songs, start)
 	c.queueGen++
+	c.setOriginLocked(origin, songs)
 	c.freshLocked()
 	c.loadLocked(0, false)
 	c.mu.Unlock()
@@ -266,6 +272,7 @@ func (c *Core) Pause() {
 	c.lastActive = time.Now()
 	c.mu.Unlock()
 	c.p.Pause()
+	c.scheduleSave()
 }
 
 // TogglePlay plays when paused and pauses when playing.
@@ -337,6 +344,7 @@ func (c *Core) Seek(pos float64) {
 	}
 	c.p.Seek(pos)
 	c.publishState()
+	c.scheduleSave()
 }
 
 // errQueueChanged: a queue edit named an item that is no longer in the queue.
@@ -398,14 +406,8 @@ func (c *Core) RemoveItem(uid uint64) error {
 	return nil
 }
 
-// SavedQueue is a queue to put back (the window's undo after Clear).
-type SavedQueue struct {
-	Songs    []subsonic.Song `json:"songs"`
-	Index    int             `json:"index"`
-	Position float64         `json:"position"`
-}
-
-// RestoreQueue puts a saved queue back, paused at its position.
+// RestoreQueue puts a saved queue back exactly (order, shuffle and its shuffled order, the song playing, where
+// the queue came from), paused at its position.
 func (c *Core) RestoreQueue(q SavedQueue) error {
 	if len(q.Songs) == 0 {
 		return nil
@@ -415,8 +417,13 @@ func (c *Core) RestoreQueue(q SavedQueue) error {
 		c.mu.Unlock()
 		return errSignedOut
 	}
-	c.q.SetInOrder(q.Songs, max(0, min(q.Index, len(q.Songs)-1)))
+	c.q.Restore(q.snapshot())
 	c.queueGen++
+	var origin []subsonic.Song
+	for _, id := range q.OriginSongs {
+		origin = append(origin, subsonic.Song{ID: id})
+	}
+	c.setOriginLocked(q.Origin, origin)
 	c.freshLocked()
 	c.loadLocked(q.Position, true)
 	c.mu.Unlock()
@@ -427,14 +434,12 @@ func (c *Core) RestoreQueue(q SavedQueue) error {
 
 // ClearQueue empties the queue and stops. It returns what was there, for an undo.
 func (c *Core) ClearQueue() SavedQueue {
-	np := c.NowPlaying()
 	c.mu.Lock()
-	saved := SavedQueue{Index: max(0, c.q.Index()), Position: np.Position}
-	for _, it := range c.q.Items() {
-		saved.Songs = append(saved.Songs, it.Song)
-	}
+	saved := c.savedLocked()
+	saved.Index = max(0, saved.Index)
 	c.q.Clear()
 	c.queueGen++
+	c.setOriginLocked(nil, nil)
 	c.freshLocked()
 	c.loadLocked(0, true)
 	c.mu.Unlock()
@@ -462,6 +467,7 @@ func (c *Core) SetRepeat(mode string) {
 	c.lastActive = time.Now()
 	c.mu.Unlock()
 	c.publishState()
+	c.scheduleSave()
 }
 
 // SetVolume sets the volume, 0 to 1.
@@ -485,6 +491,8 @@ func (c *Core) SetGapless(on bool) {
 
 // queueChanged tells the window and the consumers.
 func (c *Core) queueChanged() {
+	c.checkOrigin()
+	c.scheduleSave()
 	c.changed("queue")
 	c.publishQueue()
 	c.publishState() // can.next may have changed
@@ -492,6 +500,8 @@ func (c *Core) queueChanged() {
 
 // trackChanged: a new item is current (or none). State, queue position, lyrics and scrobbling follow.
 func (c *Core) trackChanged() {
+	c.checkOrigin()
+	c.scheduleSave()
 	c.changed("queue")
 	c.publishQueue()
 	c.publishState()

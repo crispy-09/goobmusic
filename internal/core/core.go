@@ -32,7 +32,11 @@ type Options struct {
 	// "state", "queue", "lyrics", "account", "consumers".
 	OnChange func(what string)
 	Seed     uint64 // shuffle seed for tests; 0 random
-	Logf     func(format string, args ...any)
+	// QueueFile is where the queue is kept between runs (in the user's settings folder); empty keeps nothing.
+	// RememberQueue is the user's switch for it.
+	QueueFile     string
+	RememberQueue bool
+	Logf          func(format string, args ...any)
 }
 
 // Keychain is where the login is kept.
@@ -76,6 +80,9 @@ type Core struct {
 	openWait  map[uint64]chan error
 	srcMu     sync.Mutex // StartSource and StopSource one at a time
 	art       artCache
+	origin    *Origin         // where the queue was started from, if known (see remember.go)
+	originIDs map[string]bool // the ids of that list's songs
+	rem       rememberState
 	lyrics    map[string]*subsonic.Lyrics // by song id; nil value: the server has none
 	lyricsFor uint64                      // the queue uid the published lyrics are for
 	listen    listening
@@ -98,6 +105,7 @@ func New(o Options) (*Core, error) {
 	}
 	c := &Core{opts: o, q: queue.New(o.Seed), lyrics: map[string]*subsonic.Lyrics{}, scrobble: o.Scrobble,
 		gapless: o.Gapless, changes: make(chan string, 64), quit: make(chan struct{}), openWait: map[uint64]chan error{}}
+	c.rem.file, c.rem.remember = o.QueueFile, o.RememberQueue
 	p, err := player.New(player.Options{AudioOutput: o.AudioOutput, Volume: o.Volume, Gapless: o.Gapless}, c.playerEvent)
 	if err != nil {
 		return nil, err
@@ -113,6 +121,7 @@ func New(o Options) (*Core, error) {
 	}
 	go c.notifier()
 	go c.ticker()
+	c.restoreSaved()
 	return c, nil
 }
 
@@ -120,6 +129,8 @@ func New(o Options) (*Core, error) {
 func (c *Core) Close() {
 	c.closeOnce.Do(func() {
 		c.StopSource() // waits for consumers' commands in flight, which use the player
+		c.saveNow()    // the queue and the position, before the player goes
+		c.stopSaving()
 		close(c.quit)
 		c.p.Close()
 	})
@@ -203,10 +214,22 @@ func (c *Core) SignIn(ctx context.Context, server, user, password string) error 
 		}
 	}
 	c.mu.Lock()
+	old := c.client
 	c.client = cl
 	c.lyrics = map[string]*subsonic.Lyrics{}
+	other := old != nil && !sameAccount(old.Auth(), a)
+	if other { // another server or user: nothing of the old queue carries over
+		c.clearAllLocked()
+	}
 	c.mu.Unlock()
+	if other {
+		c.p.Stop()
+		c.forgetFile()
+		c.changed("queue")
+		c.publishAll()
+	}
 	c.changed("account")
+	c.restoreSaved()
 	return nil
 }
 
@@ -219,17 +242,37 @@ func (c *Core) SignOut() error {
 	}
 	c.mu.Lock()
 	c.client = nil
+	c.clearAllLocked()
+	c.mu.Unlock()
+	c.p.Stop()
+	c.forgetFile()
+	c.changed("account")
+	c.changed("queue")
+	c.publishAll()
+	return nil
+}
+
+// clearAllLocked empties the queue and forgets where it came from (sign-out, another account).
+func (c *Core) clearAllLocked() {
 	c.q.Clear()
 	c.queueGen++
 	c.problem, c.resumeAt = "", 0
 	c.expectIdle = true
 	c.loadedUID, c.nextUID = 0, 0
-	c.mu.Unlock()
-	c.p.Stop()
-	c.changed("account")
-	c.changed("queue")
-	c.publishAll()
-	return nil
+	c.setOriginLocked(nil, nil)
+}
+
+// Playlists lists the playlists: the signed-in user's own, or with shared also those other users made public.
+func (c *Core) Playlists(ctx context.Context, shared bool) ([]subsonic.Playlist, error) {
+	cl, err := c.needClient()
+	if err != nil {
+		return nil, err
+	}
+	list, err := cl.Playlists(ctx)
+	if err != nil {
+		return nil, err
+	}
+	return subsonic.OwnPlaylists(list, cl.Auth().User, shared), nil
 }
 
 // Client is the server client, or nil when signed out.
@@ -265,6 +308,7 @@ func (c *Core) ticker() {
 	t := time.NewTicker(time.Second)
 	defer t.Stop()
 	last := time.Now()
+	n := 0
 	for {
 		select {
 		case <-c.quit:
@@ -272,6 +316,9 @@ func (c *Core) ticker() {
 		case now := <-t.C:
 			c.countListening(now.Sub(last))
 			last = now
+			if n++; n%15 == 0 && c.p.Status().Loaded && !c.p.Status().Paused {
+				c.scheduleSave() // the position moves on while playing
+			}
 		}
 	}
 }

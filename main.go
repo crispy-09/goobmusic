@@ -7,6 +7,7 @@ import (
 	"embed"
 	"log"
 	"os"
+	"path/filepath"
 	"runtime"
 	"slices"
 	"strings"
@@ -67,7 +68,10 @@ func main() {
 		Volume:      settings.Float("volume", 0.8),
 		Gapless:     settings.Bool("gapless", true),
 		Scrobble:    settings.Bool("scrobble", true),
-		Keychain:    keychainFor(os.Getenv("GOOBMUSIC_KEYCHAIN")),
+		// the queue is kept in the user's settings folder (it holds song titles): never in the repo or the logs
+		QueueFile:     filepath.Join(filepath.Dir(settings.path), "queue.json"),
+		RememberQueue: settings.Bool("rememberQueue", true),
+		Keychain:      keychainFor(os.Getenv("GOOBMUSIC_KEYCHAIN")),
 		OnChange: func(what string) {
 			if app != nil {
 				app.Event.Emit("music:changed", what)
@@ -90,6 +94,8 @@ func main() {
 			}
 		case "gapless":
 			music.SetGapless(on)
+		case "rememberQueue":
+			music.SetRememberQueue(on)
 		case "scrobble":
 			music.SetScrobble(on)
 		case "shareNowPlaying":

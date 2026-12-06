@@ -10,6 +10,8 @@ export const defaults = {
   gapless: true, // start the next song with no gap
   scrobble: true, // report plays to the server
   shareNowPlaying: true, // serve as a media source for GoobBar and GoobLink
+  rememberQueue: true, // keep the queue, the song and its position across restarts
+  sharedPlaylists: false, // also list playlists other users made public
   lyrics: true, // show lyrics in Now Playing
   lyricsFollow: true, // keep the line being sung in view
   lyricsWords: true, // fill in each word as it is sung (when the lyrics have word timings)

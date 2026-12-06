@@ -88,6 +88,78 @@ func (q *Queue) At(i int) (Item, bool) {
 	return q.items[i], true
 }
 
+// Snapshot is the whole queue as it stands, for putting it back exactly (undo after Clear, the queue kept across
+// restarts): the songs in play order, the one playing, and with shuffle on the unshuffled order.
+type Snapshot struct {
+	Songs   []subsonic.Song `json:"songs"`
+	Index   int             `json:"index"` // the song playing, or -1
+	Shuffle bool            `json:"shuffle"`
+	// Original, with shuffle on: for each song in the order before shuffling, its index in Songs.
+	Original []int `json:"original"`
+}
+
+// Snapshot takes the queue's contents (not the repeat mode, which isn't part of what Clear removes).
+func (q *Queue) Snapshot() Snapshot {
+	s := Snapshot{Songs: make([]subsonic.Song, len(q.items)), Index: q.current, Shuffle: q.shuffle}
+	at := make(map[uint64]int, len(q.items))
+	for i, it := range q.items {
+		s.Songs[i] = it.Song
+		at[it.UID] = i
+	}
+	if q.shuffle {
+		s.Original = make([]int, 0, len(q.original))
+		for _, u := range q.original {
+			if i, ok := at[u]; ok {
+				s.Original = append(s.Original, i)
+			}
+		}
+	}
+	return s
+}
+
+// Restore replaces the queue with a snapshot: the same order, the same song playing, shuffle with its shuffled
+// order (it isn't shuffled again). A snapshot that doesn't hold together (an index out of range, an unshuffled
+// order that isn't a permutation) is made to: the playing song becomes the first or none, and the unshuffled
+// order becomes the play order.
+func (q *Queue) Restore(s Snapshot) {
+	q.items = q.wrap(s.Songs)
+	q.current = -1
+	if n := len(q.items); n > 0 {
+		q.current = s.Index
+		if q.current < 0 || q.current >= n {
+			q.current = 0
+		}
+	}
+	q.shuffle, q.original = s.Shuffle, nil
+	if q.shuffle {
+		seen := make(map[int]bool, len(s.Original))
+		ok := len(s.Original) == len(q.items)
+		for _, i := range s.Original {
+			if i < 0 || i >= len(q.items) || seen[i] {
+				ok = false
+				break
+			}
+			seen[i] = true
+		}
+		if ok {
+			q.original = make([]uint64, len(s.Original))
+			for k, i := range s.Original {
+				q.original[k] = q.items[i].UID
+			}
+		} else {
+			q.original = q.uids()
+		}
+	}
+	q.changed()
+}
+
+// UpdateSong replaces what is known of the song at i (its details), keeping its place and uid.
+func (q *Queue) UpdateSong(i int, s subsonic.Song) {
+	if i >= 0 && i < len(q.items) {
+		q.items[i].Song = s
+	}
+}
+
 // Set replaces the queue with songs and makes start current. With shuffle on, start stays first and the rest is
 // shuffled after it.
 func (q *Queue) Set(songs []subsonic.Song, start int) {

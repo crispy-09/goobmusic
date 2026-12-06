@@ -14,10 +14,9 @@
   import LogIn from '@lucide/svelte/icons/log-in'
   import AudioLines from '@lucide/svelte/icons/audio-lines'
   import Cover from './Cover.svelte'
-  import { Music } from '../../bindings/goobmusic/index.js'
   import { music, isPlayingFrom } from '../lib/music.svelte.js'
   import { nav, navigate } from '../lib/nav.svelte.js'
-  import { cached, libraryState } from '../lib/library.svelte.js'
+  import { playlists as fetchPlaylists, libraryState } from '../lib/library.svelte.js'
 
   let { compact = false } = $props()
 
@@ -42,7 +41,7 @@
     const key = `${music.account.server}|${music.account.user}`
     if (!signedIn) { playlists = []; return }
     let live = true
-    cached('playlists', () => Music.Playlists())
+    fetchPlaylists()
       .then((v) => { if (live && key === `${music.account.server}|${music.account.user}`) playlists = v ?? [] })
       .catch(() => {})
     return () => (live = false)

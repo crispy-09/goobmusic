@@ -474,6 +474,7 @@ func (c *Core) PlayItems(ctx context.Context, req ms.PlayItems) (ms.PlayItemsRes
 	c.mu.Lock()
 	c.q.SetInOrder(songs, startAt)
 	c.queueGen++
+	c.setOriginLocked(nil, nil) // a hand-over has no known origin
 	gen := c.queueGen
 	uids := map[int]uint64{} // items index → queue uid, for placing late finds
 	for k, it := range c.q.Items() {

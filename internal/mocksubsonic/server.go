@@ -444,11 +444,15 @@ func (s *Server) playlistJSON(p *playlist, withEntries bool) map[string]any {
 	for _, t := range p.Entries {
 		dur += t.DurationSeconds()
 	}
+	owner := p.Owner
+	if owner == "" {
+		owner = User
+	}
 	m := map[string]any{
 		"id":        p.ID,
 		"name":      p.Name,
 		"comment":   p.Comment,
-		"owner":     User,
+		"owner":     owner,
 		"public":    false,
 		"songCount": len(p.Entries),
 		"duration":  dur,
@@ -1131,4 +1135,13 @@ func (s *Server) getRandomSongs(_ http.ResponseWriter, r *http.Request) (map[str
 		out = append(out, s.songJSON(s.lib.songs[i]))
 	}
 	return map[string]any{"randomSongs": map[string]any{"song": out}}, nil
+}
+
+// SetPlaylistOwner makes the playlist belong to another user (tests of what is shown to whom).
+func (s *Server) SetPlaylistOwner(id, owner string) {
+	s.plMu.Lock()
+	defer s.plMu.Unlock()
+	if p := s.lib.playlistByID[id]; p != nil {
+		p.Owner = owner
+	}
 }

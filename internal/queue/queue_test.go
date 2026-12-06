@@ -155,3 +155,40 @@ func TestSetWithShuffleKeepsStartFirst(t *testing.T) {
 		t.Error("in order turns shuffle off")
 	}
 }
+
+// A snapshot restores the same order, the song playing and, with shuffle on, the shuffled order itself (no new
+// shuffle); turning shuffle off afterwards gives the same unshuffled order as it would have.
+func TestSnapshotRestore(t *testing.T) {
+	q := New(7)
+	q.SetShuffle(true)
+	q.Set(songs(12), 4)
+	q.Add(songs(2), true)
+	q.Jump(3)
+	snap := q.Snapshot()
+	want := ids(q)
+
+	r := New(99)
+	r.Restore(snap)
+	if !slices.Equal(ids(r), want) || r.Index() != 3 || !r.Shuffle() {
+		t.Fatalf("restored %v at %d shuffle %v, want %v at 3", ids(r), r.Index(), r.Shuffle(), want)
+	}
+	q.SetShuffle(false)
+	r.SetShuffle(false)
+	if !slices.Equal(ids(r), ids(q)) {
+		t.Fatalf("unshuffled differently: %v vs %v", ids(r), ids(q))
+	}
+}
+
+// A snapshot that doesn't hold together is made to, never a panic.
+func TestRestoreBroken(t *testing.T) {
+	q := New(1)
+	q.Restore(Snapshot{Songs: songs(3), Index: 9, Shuffle: true, Original: []int{0, 0, 7}})
+	if q.Index() != 0 || q.Len() != 3 || !q.Shuffle() {
+		t.Fatalf("index %d len %d", q.Index(), q.Len())
+	}
+	q.SetShuffle(false)
+	q.Restore(Snapshot{Index: 2})
+	if q.Index() != -1 || q.Len() != 0 {
+		t.Fatalf("empty: index %d", q.Index())
+	}
+}

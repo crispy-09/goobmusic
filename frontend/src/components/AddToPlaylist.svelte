@@ -7,7 +7,7 @@
   import { Dialog, Button, TextField, ListRow, listNav } from '@goobkit/ui'
   import Plus from '@lucide/svelte/icons/plus'
   import Cover from './Cover.svelte'
-  import { playlists, addToPlaylist, createPlaylist } from '../lib/library.svelte.js'
+  import { ownPlaylists, addToPlaylist, createPlaylist } from '../lib/library.svelte.js'
   import { plural } from '../lib/util.js'
 
   let { open = $bindable(false), songs = [], oncreated = undefined } = $props()
@@ -24,7 +24,7 @@
     name = ''
     busy = false
     lists = null
-    playlists().then((v) => (lists = v)).catch(() => (lists = []))
+    ownPlaylists().then((v) => (lists = v)).catch(() => (lists = []))
   })
 
   // "New playlist…" chosen: the name field takes the caret.

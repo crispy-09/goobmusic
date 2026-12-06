@@ -1,7 +1,6 @@
 // The player as the page sees it: the account, what is playing, the queue, the lyrics and who is showing it.
 // Go announces every change with "music:changed" (data: what changed); the page then asks for that part again.
 // The position is never polled: Go sends `position` at `positionAt` (Unix ms) and the page runs the clock itself.
-import { untrack } from 'svelte'
 import { Events } from '@wailsio/runtime'
 import { toast } from '@goobkit/ui'
 import { Music } from '../../bindings/goobmusic/index.js'
@@ -14,12 +13,9 @@ export const music = $state({
   ready: false,
   account: { signedIn: false, server: '', user: '', insecure: false },
   np: { playback: 'stopped', song: null, uid: 0, index: -1, position: 0, positionAt: 0, duration: 0, rate: 1, shuffle: false, repeat: 'off', canNext: false, canPrevious: false, problem: '' },
-  queue: { revision: 0, index: -1, items: [], shuffle: false, repeat: 'off' },
+  queue: { revision: 0, index: -1, items: [], shuffle: false, repeat: 'off', origin: null },
   lyrics: { uid: 0, loading: false, lyrics: null },
   source: { serving: false, problem: '', consumers: [] },
-  // The album, playlist or artist the queue was started from ({ view, id }), while the song playing is one of its
-  // songs; null otherwise. Known only to this window, for this session (Go keeps no such thing).
-  context: null,
 })
 
 // The clock: the current position in seconds, kept up to date while playing.
@@ -106,27 +102,16 @@ export async function startMusic() {
 
 // --- what the queue was started from ---
 
-// The song ids of the list last started, to tell when the song playing no longer comes from it.
-let contextIds = null
-
+// Go keeps it (the queue's `origin`, { view, id }, kept across restarts): it knows the list that was started, drops
+// the mark when the song playing leaves it and when the queue is replaced by something with no known origin.
 function routeContext() {
   const r = nav.route
   return ['album', 'playlist', 'artist'].includes(r?.view) && r.id ? { view: r.view, id: r.id } : null
 }
-function setContext(ctx, songs) {
-  music.context = ctx ? { view: ctx.view, id: ctx.id } : null
-  contextIds = ctx ? new Set(songs.map((s) => s.id)) : null
-}
-// Checked when the song changes only: a list just started is recorded before its first song arrives.
-$effect.root(() => {
-  $effect(() => {
-    const id = music.np.song?.id
-    untrack(() => { if (music.context && (!id || !contextIds?.has(id))) setContext(null) })
-  })
-})
+const startFrom = (songs, start, ctx) => (ctx ? Music.PlaySongsFrom(songs, start, { view: ctx.view, id: ctx.id }) : Music.PlaySongs(songs, start))
 
 /** Whether the queue was started from this album, playlist or artist and is still on one of its songs. */
-export const isPlayingFrom = (view, id) => !!music.context && music.context.view === view && music.context.id === id
+export const isPlayingFrom = (view, id) => music.queue.origin?.view === view && music.queue.origin?.id === id
 
 // --- the right panel beside the content (setting "panel") ---
 
@@ -153,15 +138,11 @@ export const player = {
     return Music.SetRepeat(next)
   },
   // `ctx` ({ view, id }) names the album, playlist or artist played from; left out, the page shown is used.
-  async playSongs(songs, start = 0, ctx = routeContext()) {
-    await Music.PlaySongs(songs, start)
-    setContext(ctx, songs)
-  },
+  playSongs: (songs, start = 0, ctx = routeContext()) => startFrom(songs, start, ctx),
   async playAll(songs, shuffle, ctx = routeContext()) {
     if (!songs.length) return
     if (music.np.shuffle !== shuffle) await Music.SetShuffle(shuffle)
-    await Music.PlaySongs(songs, shuffle ? Math.floor(Math.random() * songs.length) : 0)
-    setContext(ctx, songs)
+    await startFrom(songs, shuffle ? Math.floor(Math.random() * songs.length) : 0, ctx)
   },
   enqueue: (songs, next) => Music.Enqueue(songs, next),
   // Queue edits name the item by its uid (music.queue.items[].uid), not its row.

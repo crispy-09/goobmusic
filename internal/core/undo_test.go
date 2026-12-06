@@ -89,9 +89,8 @@ func TestClearUndo(t *testing.T) {
 	}
 	c.Play()
 	waitNP(t, c, 5*time.Second, func(np NowPlaying) bool { return np.Playback == "playing" && np.Song.ID == cur })
-	// Known: the restored queue is in its shuffled order with shuffle off (SetInOrder).
-	if c.Queue().Shuffle {
-		t.Log("shuffle kept")
+	if !c.Queue().Shuffle {
+		t.Fatal("undo turned shuffle off")
 	}
 }
 

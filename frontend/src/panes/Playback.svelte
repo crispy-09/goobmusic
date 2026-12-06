@@ -12,6 +12,9 @@
     <SettingsRow title="Report plays to the server" description="Lets the server count what you listen to, and pass it on if set up to.">
       <Switch checked={settings.scrobble} onchange={(on) => setSetting('scrobble', on)} />
     </SettingsRow>
+    <SettingsRow title="Remember the queue" description="Keeps the queue, the song and where you were in it when the app quits, and brings it back paused at the next start. The list of titles is kept with your settings on this computer.">
+      <Switch checked={settings.rememberQueue} onchange={(on) => setSetting('rememberQueue', on)} />
+    </SettingsRow>
   </SettingsGroup>
   <SettingsGroup title="Lyrics">
     <SettingsRow title="Show lyrics" description="Shows the song's lyrics beside the artwork in Now Playing.">

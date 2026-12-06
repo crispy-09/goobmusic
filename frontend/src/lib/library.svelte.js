@@ -3,6 +3,7 @@
 import { toast } from '@goobkit/ui'
 import { Music } from '../../bindings/goobmusic/index.js'
 import { errorText } from './util.js'
+import { settings } from './settings.svelte.js'
 
 const cache = new Map()
 
@@ -29,8 +30,14 @@ export function playlistsChanged() {
   libraryState.playlistsRev++
 }
 
-/** The user's playlists (kept until they change here). */
-export const playlists = () => cached('playlists', () => Music.Playlists().then((v) => v ?? []))
+/** The user's own playlists, or with the setting "Show playlists shared by others" those too (kept until they change here). */
+export const playlists = () => {
+  const shared = !!settings.sharedPlaylists
+  return cached(shared ? 'playlists:all' : 'playlists:own', () => Music.Playlists(shared).then((v) => v ?? []))
+}
+
+/** Always the user's own playlists (what songs can be added to), whatever the setting says. */
+export const ownPlaylists = () => cached('playlists:own', () => Music.Playlists(false).then((v) => v ?? []))
 
 /** An album's songs (albums don't change, so they are kept). */
 export const albumSongs = (id) => cached('album:' + id, () => Music.Album(id)).then((v) => v?.songs ?? [])

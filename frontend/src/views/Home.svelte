@@ -25,6 +25,7 @@
   import { cached, playlists, libraryState } from '../lib/library.svelte.js'
   import { music, isPlayingFrom } from '../lib/music.svelte.js'
   import { navigate } from '../lib/nav.svelte.js'
+  import { settings } from '../lib/settings.svelte.js'
   import { keepScroll } from '../lib/scroll.js'
   import { playAll } from '../lib/menus.js'
   import { plural } from '../lib/util.js'
@@ -58,9 +59,9 @@
     const ids = shown.map((s) => s.id)
     untrack(() => { for (const id of ids) if (!(id in got)) load(id) })
   })
-  let rev = libraryState.playlistsRev
+  let rev = `${libraryState.playlistsRev}|${settings.sharedPlaylists}`
   $effect(() => {
-    const r = libraryState.playlistsRev
+    const r = `${libraryState.playlistsRev}|${settings.sharedPlaylists}`
     if (r !== rev) { rev = r; untrack(() => { if ('playlists' in got) load('playlists') }) }
   })
 

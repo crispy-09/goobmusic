@@ -91,6 +91,7 @@ type cueWord struct {
 
 type playlist struct {
 	ID, Name, Comment string
+	Owner             string // empty: the login's user
 	Created           time.Time
 	Entries           []*song
 }

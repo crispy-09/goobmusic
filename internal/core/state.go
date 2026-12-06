@@ -150,13 +150,16 @@ type QueueView struct {
 	Items    []queue.Item `json:"items"`
 	Shuffle  bool         `json:"shuffle"`
 	Repeat   string       `json:"repeat"`
+	// Origin is the album, playlist or artist the queue was started from, while the song playing is one of its
+	// songs; null when unknown.
+	Origin *Origin `json:"origin"`
 }
 
 // Queue is the whole queue.
 func (c *Core) Queue() QueueView {
 	c.mu.Lock()
 	defer c.mu.Unlock()
-	return QueueView{Revision: c.q.Revision(), Index: c.q.Index(), Items: c.q.Items(), Shuffle: c.q.Shuffle(), Repeat: c.q.Repeat()}
+	return QueueView{Revision: c.q.Revision(), Index: c.q.Index(), Items: c.q.Items(), Shuffle: c.q.Shuffle(), Repeat: c.q.Repeat(), Origin: c.origin}
 }
 
 func (c *Core) contractQueue() ms.QueueSnapshot {

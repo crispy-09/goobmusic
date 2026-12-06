@@ -77,6 +77,28 @@ func IsAuth(err error) bool {
 	return errors.As(err, &e) && (e.Code == 40 || e.Code == 41 || e.Code == 44)
 }
 
+// IsNotFound reports whether err is the server saying the thing asked for doesn't exist (code 70).
+func IsNotFound(err error) bool {
+	var e *Error
+	return errors.As(err, &e) && e.Code == 70
+}
+
+// OwnPlaylists keeps the playlists the signed-in user made. Server playlists carry their owner; names are compared
+// without regard to case. A playlist whose server doesn't say who owns it counts as the user's. With shared true
+// every playlist is kept (the ones other users made public too).
+func OwnPlaylists(list []Playlist, user string, shared bool) []Playlist {
+	if shared {
+		return list
+	}
+	out := make([]Playlist, 0, len(list))
+	for _, p := range list {
+		if p.Owner == "" || strings.EqualFold(p.Owner, user) {
+			out = append(out, p)
+		}
+	}
+	return out
+}
+
 const (
 	apiVersion = "1.16.1"
 	clientName = "GoobMusic"
