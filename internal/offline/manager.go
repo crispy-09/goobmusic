@@ -43,6 +43,9 @@ type Options struct {
 	Logf     func(format string, args ...any)
 	// Workers is how many songs download at once (default 2).
 	Workers int
+	// FolderBack is told the folder the downloads stayed in when a move to the folder in the settings failed: the
+	// owner puts its setting back, so the next start finds them.
+	FolderBack func(folder string)
 	// FreeSpace overrides the disk's free space (tests).
 	FreeSpace func(dir string) (int64, error)
 }
@@ -64,6 +67,8 @@ type Manager struct {
 	problem   string // why nothing downloads now ("", "offline", "limit", "disk", "folder", "move")
 	problemAt time.Time
 	moving    bool
+	filesAt   string     // the folder the downloads are in now (set.Folder unless a move is due or running)
+	moveMu    sync.Mutex // one move at a time
 	server    string // the account SetAccount was given
 	user      string
 	// trusted: the index was read as it was written (not recovered): only then are stray files removed
@@ -116,6 +121,9 @@ func New(o Options) *Manager {
 	if o.Online == nil {
 		o.Online = func() bool { return true }
 	}
+	if o.FolderBack == nil {
+		o.FolderBack = func(string) {}
+	}
 	if o.NetResult == nil {
 		o.NetResult = func(error) {}
 	}
@@ -125,7 +133,7 @@ func New(o Options) *Manager {
 	if o.FreeSpace == nil {
 		o.FreeSpace = freeSpace
 	}
-	m := &Manager{o: o, set: o.Settings, active: map[string]*job{}, tries: map[string]int{}, failed: map[string]string{},
+	m := &Manager{o: o, set: o.Settings, filesAt: o.Settings.Folder, active: map[string]*job{}, tries: map[string]int{}, failed: map[string]string{},
 		retryAt: map[string]time.Time{}, wake: make(chan struct{}, 1), quit: make(chan struct{})}
 	m.wg.Add(1)
 	go m.scheduler()
@@ -366,17 +374,23 @@ func (m *Manager) songByFileIDLocked(fid string) *Song {
 	return nil
 }
 
-// Configure applies new settings. Another folder moves the downloads there (in the background).
+// Configure applies new settings. Another folder moves the downloads there (in the background, one move at a
+// time: a change made during a move moves them on from where they are once it ends).
 func (m *Manager) Configure(s Settings) {
 	m.mu.Lock()
-	old := m.set
 	m.set = s
-	if m.problem != "offline" {
+	switch m.problem {
+	case "offline", "unavailable", "newer", "folder": // not about the settings: they stay until checked again
+	default:
 		m.problem = ""
 	}
+	move := s.Folder != "" && m.filesAt != "" && s.Folder != m.filesAt
+	if m.filesAt == "" {
+		m.filesAt = s.Folder
+	}
 	m.mu.Unlock()
-	if s.Folder != old.Folder && old.Folder != "" && s.Folder != "" {
-		go m.move(old.Folder, s.Folder)
+	if move {
+		go m.move()
 		return
 	}
 	m.kick()

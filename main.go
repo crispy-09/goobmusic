@@ -77,6 +77,8 @@ func main() {
 			return nil
 		},
 		Online: func() bool { m := musicRef.Load(); return m != nil && m.Online() },
+		// a move to another folder failed: the setting goes back to where the downloads still are
+		FolderBack: func(folder string) { settings.Set("downloadFolder", folder, "go") },
 		NetResult: func(err error) {
 			if m := musicRef.Load(); m != nil {
 				m.NetResult(err)

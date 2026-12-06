@@ -621,33 +621,53 @@ func (m *Manager) fetchLyrics(meta subsonic.Song) {
 
 // --- moving to another folder ---
 
-func (m *Manager) move(from, to string) {
-	m.stopAll()
-	m.saveNow()
-	m.mu.Lock()
-	m.moving = true
-	m.gen++
-	server, user := "", ""
-	if m.ix != nil {
-		server, user = m.ix.Server, m.ix.User
-	}
-	m.mu.Unlock()
-	m.changed("downloads")
-	err := moveTree(from, to)
-	if err != nil {
-		m.o.Logf("offline: couldn't move the downloads: %v", err)
-	}
-	m.mu.Lock()
-	m.moving = false
-	if err != nil {
-		m.set.Folder = from // stay where they are
-		m.problem = "move"
-	}
-	m.mu.Unlock()
-	if server != "" {
+// move moves the downloads from where they are to the folder in the settings, again while the settings change
+// during a move. A move that fails leaves them where they were and puts the setting back (FolderBack).
+func (m *Manager) move() {
+	m.moveMu.Lock()
+	defer m.moveMu.Unlock()
+	for {
+		m.mu.Lock()
+		from, to := m.filesAt, m.set.Folder
+		m.mu.Unlock()
+		if from == to || to == "" {
+			return
+		}
+		m.stopAll()
+		m.saveNow()
+		m.mu.Lock()
+		m.moving = true
+		m.gen++
+		m.mu.Unlock()
+		m.changed("downloads")
+		err := moveTree(from, to)
+		if err != nil {
+			m.o.Logf("offline: couldn't move the downloads: %v", err)
+		}
+		m.mu.Lock()
+		m.moving = false
+		back := false
+		if err != nil {
+			m.problem = "move"
+			if m.set.Folder == to { // not changed again meanwhile: stay where they are
+				m.set.Folder, back = from, true
+			}
+		} else {
+			m.filesAt = to
+		}
+		server, user := m.server, m.user
+		m.mu.Unlock()
+		if back {
+			m.o.FolderBack(from)
+		}
 		m.SetAccount(server, user)
+		if err != nil {
+			m.mu.Lock()
+			m.problem, m.problemAt = "move", time.Now() // SetAccount cleared it
+			m.mu.Unlock()
+		}
+		m.changed("downloads")
 	}
-	m.changed("downloads")
 }
 
 // moveTree moves GoobMusic's account folders (ownAccountDir) from one downloads folder to another: renamed when on

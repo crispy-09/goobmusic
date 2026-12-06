@@ -591,3 +591,36 @@ func TestQueuedPlaysKept(t *testing.T) {
 		t.Errorf("sent %+v, %d pending", got, e.m.PendingScrobbles())
 	}
 }
+
+// Two quick folder changes move the downloads once after the other, ending in the last folder; a move that fails
+// leaves them where they are and puts the setting back.
+func TestFolderMovesInTurn(t *testing.T) {
+	e := newEnv(t, Settings{})
+	e.add(KindSong, "tr-0062", false)
+	e.wait("the song", 10*time.Second, func() bool { return e.m.File("tr-0062") != "" })
+	var back atomic.Value
+	back.Store("")
+	e.m.o.FolderBack = func(f string) { back.Store(f) }
+	b, c := filepath.Join(t.TempDir(), "b"), filepath.Join(t.TempDir(), "c")
+	e.m.Configure(Settings{Folder: b})
+	e.m.Configure(Settings{Folder: c})
+	e.wait("the moves", 10*time.Second, func() bool {
+		f := e.m.File("tr-0062")
+		return f != "" && strings.HasPrefix(f, c+string(filepath.Separator)) && !e.m.Status().Moving
+	})
+	sameFile(t, e.m.File("tr-0062"), e.mock.SongFile("tr-0062"))
+	for _, dir := range []string{e.folder, b} {
+		if own, _ := filepath.Glob(filepath.Join(dir, "*", markerName)); len(own) != 0 {
+			t.Errorf("downloads left in %s: %v", dir, own)
+		}
+	}
+	// a folder that can't be made: they stay in c, and the setting goes back to c
+	blocker := filepath.Join(t.TempDir(), "a-file")
+	writeFile(t, blocker, "x")
+	e.m.Configure(Settings{Folder: filepath.Join(blocker, "sub")})
+	e.wait("the failed move", 10*time.Second, func() bool { return back.Load().(string) == c })
+	e.wait("the downloads back", 10*time.Second, func() bool { return strings.HasPrefix(e.m.File("tr-0062"), c) })
+	if st := e.m.Status(); st.Folder != c || st.Problem != "move" {
+		t.Errorf("after a failed move: %+v", st)
+	}
+}
