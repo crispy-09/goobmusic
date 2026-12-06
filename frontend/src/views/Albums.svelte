@@ -7,6 +7,8 @@
   import AlbumGrid from '../components/AlbumGrid.svelte'
   import Skeleton from '../components/Skeleton.svelte'
   import Empty from '../components/Empty.svelte'
+  import DownloadedFilter from '../components/DownloadedFilter.svelte'
+  import { offlineNow } from '../lib/downloads.svelte.js'
   import { cached, libraryState } from '../lib/library.svelte.js'
   import { keepScroll } from '../lib/scroll.js'
   import { errorText, plural } from '../lib/util.js'
@@ -26,13 +28,18 @@
   let scroller = $state()
   let first = true
 
+  // "Downloaded" (or the server unreachable): the albums with downloaded songs.
+  const showDownloaded = $derived(offlineNow() || libraryState.downloaded)
   $effect(() => {
     const kind = libraryState.albumSort
+    const d = showDownloaded
     error = ''
     // Recently played and most played change as you listen: fetch those every time.
-    const p = kind === 'recent' || kind === 'frequent' ? Music.Albums(kind) : cached('albums:' + kind, () => Music.Albums(kind))
+    const p = d
+      ? Music.DownloadedAlbums(kind)
+      : kind === 'recent' || kind === 'frequent' ? Music.Albums(kind) : cached('albums:' + kind, () => Music.Albums(kind))
     p.then((v) => {
-      if (kind !== libraryState.albumSort) return
+      if (kind !== libraryState.albumSort || d !== showDownloaded) return
       albums = v ?? []
       // A new sort starts at the top; the first load keeps the scroll the history entry had.
       if (!first) scroller?.scrollTo(0, 0)
@@ -44,6 +51,7 @@
 <div class="view gk-scroll" bind:this={scroller} use:keepScroll={route}>
   <PaneHeader title="Albums" note={albums?.length ? plural(albums.length, 'album') : ''}>
     {#snippet actions()}
+      <DownloadedFilter />
       <Picker label="Sort by" options={sorts} bind:value={libraryState.albumSort} />
     {/snippet}
   </PaneHeader>
@@ -55,7 +63,11 @@
     {:else if albums.length}
       <AlbumGrid {albums} />
     {:else}
-      <Empty icon={Disc3} title="No albums yet" text="Albums on your server show up here." />
+      {#if showDownloaded}
+        <Empty icon={Disc3} title="No albums downloaded" text="Download an album, a playlist or your liked songs, and their albums show up here." />
+      {:else}
+        <Empty icon={Disc3} title="No albums yet" text="Albums on your server show up here." />
+      {/if}
     {/if}
   </div>
 </div>

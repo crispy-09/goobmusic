@@ -9,6 +9,10 @@
   import PlaylistGrid from '../components/PlaylistGrid.svelte'
   import AddToPlaylist from '../components/AddToPlaylist.svelte'
   import { playlists, libraryState } from '../lib/library.svelte.js'
+  import { Music } from '../../bindings/goobmusic/index.js'
+  import DownloadedFilter from '../components/DownloadedFilter.svelte'
+  import { offlineNow } from '../lib/downloads.svelte.js'
+  import { settings } from '../lib/settings.svelte.js'
   import { navigate } from '../lib/nav.svelte.js'
   import { keepScroll } from '../lib/scroll.js'
   import { errorText, plural } from '../lib/util.js'
@@ -19,16 +23,22 @@
   let error = $state('')
   let creating = $state(false)
 
+  const showDownloaded = $derived(offlineNow() || libraryState.downloaded)
   $effect(() => {
     libraryState.playlistsRev
-    playlists().then((v) => (lists = v)).catch((e) => (error = errorText(e, "Couldn't load the playlists.")))
+    const d = showDownloaded
+    error = ''
+    const p = d ? Music.DownloadedPlaylists(!!settings.sharedPlaylists) : playlists()
+    p.then((v) => { if (d === showDownloaded) lists = v ?? [] })
+      .catch((e) => { if (d === showDownloaded) error = errorText(e, "Couldn't load the playlists.") })
   })
 </script>
 
 <div class="view gk-scroll" use:keepScroll={route}>
   <PaneHeader title="Playlists" note={lists?.length ? plural(lists.length, 'playlist') : ''}>
     {#snippet actions()}
-      <Button size="sm" icon={Plus} onclick={() => (creating = true)}>New playlist</Button>
+      <DownloadedFilter />
+      <Button size="sm" icon={Plus} disabled={offlineNow()} onclick={() => (creating = true)}>New playlist</Button>
     {/snippet}
   </PaneHeader>
   <div class="body">
@@ -39,7 +49,11 @@
     {:else if lists.length}
       <PlaylistGrid {lists} />
     {:else}
-      <Empty icon={ListMusic} title="No playlists yet" text="Make one with New playlist, or add songs from a song’s menu." />
+      {#if showDownloaded}
+        <Empty icon={ListMusic} title="No playlists downloaded" text="Download a playlist with the download button on its page." />
+      {:else}
+        <Empty icon={ListMusic} title="No playlists yet" text="Make one with New playlist, or add songs from a song’s menu." />
+      {/if}
     {/if}
   </div>
 </div>

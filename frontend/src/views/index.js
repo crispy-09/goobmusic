@@ -11,6 +11,7 @@ import Album from './Album.svelte'
 import Artist from './Artist.svelte'
 import Playlist from './Playlist.svelte'
 import Shelf from './Shelf.svelte'
+import Downloads from './Downloads.svelte'
 
 export const viewComponents = {
   home: Home,
@@ -24,4 +25,5 @@ export const viewComponents = {
   artist: Artist,
   playlist: Playlist,
   shelf: Shelf,
+  downloads: Downloads,
 }

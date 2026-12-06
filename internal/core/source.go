@@ -8,6 +8,7 @@ import (
 	"image/jpeg"
 	_ "image/png"
 	"math"
+	"net/http"
 	"regexp"
 	"strconv"
 	"strings"
@@ -174,7 +175,20 @@ func (h handler) Artwork(ctx context.Context, id string, maxSize int) (*ms.Artwo
 	if a, ok := c.art.get(key); ok {
 		return a, nil
 	}
-	data, mime, err := cl.Cover(ctx, id, maxSize)
+	var data []byte
+	var mime string
+	var err error
+	if kept, ok := c.keptCover(id); ok && maxSize <= 600 {
+		data, mime = kept, http.DetectContentType(kept) // kept with a download: shown with the server unreachable
+	} else {
+		data, mime, err = cl.Cover(ctx, id, maxSize)
+		c.NetResult(err)
+		if err != nil && subsonic.IsUnreachable(err) {
+			if kept, ok := c.keptCover(id); ok {
+				data, mime, err = kept, http.DetectContentType(kept), nil
+			}
+		}
+	}
 	if err != nil {
 		if ctx.Err() != nil {
 			return nil, ctx.Err()
@@ -187,6 +201,14 @@ func (h handler) Artwork(ctx context.Context, id string, maxSize int) (*ms.Artwo
 	}
 	c.art.put(key, a)
 	return a, nil
+}
+
+// keptCover is a cover kept with downloads.
+func (c *Core) keptCover(id string) ([]byte, bool) {
+	if c.opts.Offline == nil {
+		return nil, false
+	}
+	return c.opts.Offline.Cover(id)
 }
 
 // artCache keeps fitted artwork, the least recently used going first beyond 8 MB.

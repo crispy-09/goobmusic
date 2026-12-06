@@ -8,9 +8,28 @@
   import ChevronLeft from '@lucide/svelte/icons/chevron-left'
   import ChevronRight from '@lucide/svelte/icons/chevron-right'
   import Settings from '@lucide/svelte/icons/settings'
+  import CloudOff from '@lucide/svelte/icons/cloud-off'
+  import ArrowDownToLine from '@lucide/svelte/icons/arrow-down-to-line'
+  import { toast, tooltip } from '@goobkit/ui'
+  import { dl, downloads, downloadsOn } from '../lib/downloads.svelte.js'
   import { nav, navigate, replace, back, forward, canBack, canForward, openOverlay } from '../lib/nav.svelte.js'
 
   let { search = $bindable(null), signedIn = true, compact = false } = $props()
+
+  // Once anything is downloaded: a button opening the Downloads view, with a ring that fills while songs download.
+  const busy = $derived(dl.status.active.length > 0 || dl.status.waiting > 0 || dl.status.failed > 0)
+  const frac = $derived(dl.status.songs + dl.status.waiting > 0 ? dl.status.songs / (dl.status.songs + dl.status.waiting + dl.status.failed) : 0)
+  const dlLabel = $derived(
+    dl.status.failed && !dl.status.waiting
+      ? `Downloads: ${dl.status.failed} couldn’t be downloaded`
+      : busy
+        ? `Downloads: ${dl.status.waiting} to go${dl.status.paused ? ' (paused)' : ''}`
+        : 'Downloads',
+  )
+
+  async function tryAgain() {
+    if (!(await downloads.checkServer())) toast("Still can't reach the server.", {})
+  }
 
   // The field shows the query of the results page; leaving that page empties it.
   let q = $state('')
@@ -44,6 +63,30 @@
     </div>
   {/if}
   <span class="grow"></span>
+  {#if signedIn && !dl.online}
+    <button type="button" class="offline" use:tooltip={"The server can't be reached. Downloaded music still plays. Click to try again."} onclick={tryAgain}>
+      <CloudOff size={15} strokeWidth={2} aria-hidden="true" /><span>Offline</span>
+    </button>
+  {/if}
+  {#if signedIn && downloadsOn() && (busy || dl.status.collections.length || nav.route.view === 'downloads')}
+    <button
+      type="button"
+      class="dl"
+      class:on={nav.route.view === 'downloads'}
+      aria-label={dlLabel}
+      use:tooltip={dlLabel}
+      onclick={() => navigate({ view: 'downloads' })}
+    >
+      <svg width="28" height="28" viewBox="0 0 28 28" aria-hidden="true">
+        {#if busy}
+          <circle cx="14" cy="14" r="12" fill="none" stroke="currentColor" stroke-opacity="0.25" stroke-width="2" />
+          <circle cx="14" cy="14" r="12" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" pathLength="100"
+            stroke-dasharray="{Math.max(3, frac * 100)} 100" transform="rotate(-90 14 14)" />
+        {/if}
+      </svg>
+      <ArrowDownToLine size={15} strokeWidth={2} />
+    </button>
+  {/if}
   <IconButton icon={Settings} label="Settings" pressed={nav.overlay === 'settings'} onclick={() => openOverlay('settings')} />
 </div>
 
@@ -54,4 +97,17 @@
   .history { display: flex; gap: var(--space-1); flex: none; }
   .search { flex: 0 1 320px; min-width: 120px; }
   .grow { flex: 1; }
+  .offline {
+    display: inline-flex; align-items: center; gap: var(--space-2); height: 28px; padding: 0 var(--space-4);
+    border: none; border-radius: var(--radius-full); background: var(--fill); color: var(--text-2);
+    font: inherit; font-size: var(--text-md); flex: none;
+  }
+  .offline:hover { color: var(--text); background: var(--hover); }
+  .dl {
+    position: relative; width: 32px; height: 32px; display: grid; place-items: center; flex: none;
+    border: none; border-radius: var(--radius-md); background: none; color: var(--text-2);
+  }
+  .dl > svg { position: absolute; inset: 2px; }
+  .dl:hover { background: var(--hover); color: var(--text); }
+  .dl.on { color: var(--accent-text); }
 </style>

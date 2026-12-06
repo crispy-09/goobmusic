@@ -12,9 +12,12 @@ import (
 	"slices"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"goobmusic/internal/core"
+	"goobmusic/internal/offline"
+	"goobmusic/internal/subsonic"
 
 	"goobkit/theme"
 
@@ -62,6 +65,27 @@ func main() {
 		}
 	}})
 	defer theme.Shutdown(suiteTheme)
+	// Downloads for offline listening (internal/offline), kept in the user's Music folder unless they chose another.
+	var musicRef atomic.Pointer[core.Core] // set once the core exists (the core already uses the downloads)
+	downloads := offline.New(offline.Options{
+		Settings: downloadSettings(settings, folder),
+		Client: func() *subsonic.Client {
+			if m := musicRef.Load(); m != nil {
+				return m.Client()
+			}
+			return nil
+		},
+		Online: func() bool { m := musicRef.Load(); return m != nil && m.Online() },
+		OnChange: func(what string) {
+			if app != nil {
+				app.Event.Emit("music:changed", what)
+			}
+		},
+		Logf: log.Printf,
+	})
+	if settings.Bool("downloadPaused", false) {
+		downloads.Pause("", true)
+	}
 	music, err := core.New(core.Options{
 		// GOOBMUSIC_AO picks mpv's audio output for development runs ("null": no sound at all)
 		AudioOutput: os.Getenv("GOOBMUSIC_AO"),
@@ -71,7 +95,9 @@ func main() {
 		// the queue is kept in the user's settings folder (it holds song titles): never in the repo or the logs
 		QueueFile:     filepath.Join(filepath.Dir(settings.path), "queue.json"),
 		RememberQueue: settings.Bool("rememberQueue", true),
-		Keychain:      keychainFor(os.Getenv("GOOBMUSIC_KEYCHAIN")),
+		Keychain:      keychainFor(os.Getenv("GOOBMUSIC_KEYCHAIN"), dev),
+		Offline:       downloads,
+		DownloadsOff:  !settings.Bool("downloads", true),
 		OnChange: func(what string) {
 			if app != nil {
 				app.Event.Emit("music:changed", what)
@@ -81,6 +107,10 @@ func main() {
 	})
 	if err != nil {
 		log.Fatal(err)
+	}
+	musicRef.Store(music)
+	if f := os.Getenv("GOOBMUSIC_SIGNIN_FILE"); f != "" && dev && (os.Getenv("GOOBMUSIC_KEYCHAIN") == "memory" || strings.HasPrefix(os.Getenv("GOOBMUSIC_KEYCHAIN"), "file:")) && !music.Account().SignedIn {
+		go devSignIn(music, f)
 	}
 	if settings.Bool("shareNowPlaying", true) && !dev {
 		music.StartSource(core.SourceOptions{}) // a problem is shown in the settings
@@ -98,6 +128,10 @@ func main() {
 			music.SetRememberQueue(on)
 		case "scrobble":
 			music.SetScrobble(on)
+		case "downloads":
+			music.SetDownloads(on)
+		case "downloadFolder", "downloadFormat", "downloadBitrate", "downloadLimit":
+			downloads.Configure(downloadSettings(settings, folder))
 		case "shareNowPlaying":
 			if dev {
 				return
@@ -114,13 +148,17 @@ func main() {
 	app = application.New(application.Options{
 		Name:        appName,
 		Description: "Music library and player for a Subsonic server",
-		Services:    []application.Service{application.NewService(settings), application.NewService(&Music{c: music}), application.NewService(suiteTheme)},
+		Services: []application.Service{application.NewService(settings), application.NewService(&Music{c: music, off: downloads, settings: settings, appFolder: folder,
+			downloadsOn: func() bool { return settings.Bool("downloads", true) }}), application.NewService(suiteTheme)},
 		Assets: application.AssetOptions{
 			Handler:    application.AssetFileServerFS(assets),
-			Middleware: coverMiddleware(music),
+			Middleware: coverMiddleware(music, downloads),
 		},
 		// Quitting takes GoobMusic off the Touch Bar and the phone at once (the descriptor and socket go first).
-		OnShutdown: music.Close,
+		OnShutdown: func() {
+			music.Close()
+			downloads.Close() // a download in progress keeps its part, resumed at the next start
+		},
 		Mac: application.MacOptions{
 			// The app keeps running in the menu bar / tray when its window is closed.
 			ApplicationShouldTerminateAfterLastWindowClosed: false,
@@ -210,10 +248,26 @@ func showMain(w *application.WebviewWindow) {
 
 // keychainFor picks where the login is kept. "memory" (for development builds) keeps it only while the app runs:
 // an unsigned or ad-hoc signed build changes identity with every build, and the system would ask the user each
-// time whether the new build may read the login the previous one saved.
-func keychainFor(mode string) core.Keychain {
+// time whether the new build may read the login the previous one saved. "file:<path>" (development instances
+// only, for the mock server's login) keeps it in a file, so a restart with the server stopped starts signed in.
+func keychainFor(mode string, dev bool) core.Keychain {
 	if mode == "memory" {
 		return nil
 	}
+	if p, ok := strings.CutPrefix(mode, "file:"); ok && dev {
+		return fileKeychain(p)
+	}
 	return core.SystemKeychain{}
+}
+
+// fileKeychain keeps the login in one file (0600). Development instances only.
+type fileKeychain string
+
+func (f fileKeychain) Set(_ string, d []byte) error { return os.WriteFile(string(f), d, 0o600) }
+func (f fileKeychain) Get(_ string) ([]byte, error) { return os.ReadFile(string(f)) }
+func (f fileKeychain) Delete(_ string) error {
+	if err := os.Remove(string(f)); err != nil && !os.IsNotExist(err) {
+		return err
+	}
+	return nil
 }

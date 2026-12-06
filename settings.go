@@ -74,6 +74,16 @@ func (s *Settings) Float(key string, def float64) float64 {
 	return def
 }
 
+// String reads a stored string, or def if it isn't stored.
+func (s *Settings) String(key, def string) string {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if v, ok := s.values[key].(string); ok {
+		return v
+	}
+	return def
+}
+
 // Set stores one setting and tells every window, so the panel and the main window stay in step. `from` names the
 // window that made the change (any string it picks); the broadcast carries it, so that window can skip its own echo
 // (it already shows the value, and an echo arriving after a newer change would undo that change on screen).

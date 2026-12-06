@@ -12,6 +12,7 @@ import (
 
 	ms "goobkit/mediasource"
 	"goobmusic/internal/keychain"
+	"goobmusic/internal/offline"
 	"goobmusic/internal/player"
 	"goobmusic/internal/queue"
 	"goobmusic/internal/subsonic"
@@ -36,7 +37,13 @@ type Options struct {
 	// RememberQueue is the user's switch for it.
 	QueueFile     string
 	RememberQueue bool
-	Logf          func(format string, args ...any)
+	// Offline holds the downloads (nil: none). The core plays downloaded songs from their files, uses their kept
+	// lyrics and covers, and keeps plays made while the server can't be reached for later.
+	Offline *offline.Manager
+	// DownloadsOff: the user's switch for downloads is off (the files stay; nothing is fetched, shown or played
+	// from them).
+	DownloadsOff bool
+	Logf         func(format string, args ...any)
 }
 
 // Keychain is where the login is kept.
@@ -70,24 +77,31 @@ type Core struct {
 	expectIdle bool
 	// failures: errorsRow counts items in a row that ended in an error before ever opening; failFirst is where
 	// that run began (and failPos the position there), where playback lands when it gives up
-	errorsRow int
-	failFirst uint64
-	failPos   float64
-	problem   string  // shown while playback is stopped by a failure
-	resumeAt  float64 // where Play resumes the current item when nothing is loaded
-	playSeq   uint64  // one per play of an item (a repeat is a new play), for scrobbling
-	queueGen  uint64  // one per queue replacement; late hand-over finds belong to one generation
-	openWait  map[uint64]chan error
-	srcMu     sync.Mutex // StartSource and StopSource one at a time
-	art       artCache
-	origin    *Origin         // where the queue was started from, if known (see remember.go)
-	originIDs map[string]bool // the ids of that list's songs
-	rem       rememberState
-	lyrics    map[string]*subsonic.Lyrics // by song id; nil value: the server has none
-	lyricsFor uint64                      // the queue uid the published lyrics are for
-	listen    listening
-	scrobble  bool
-	gapless   bool
+	errorsRow    int
+	failFirst    uint64
+	failPos      float64
+	problem      string  // shown while playback is stopped by a failure
+	resumeAt     float64 // where Play resumes the current item when nothing is loaded
+	playSeq      uint64  // one per play of an item (a repeat is a new play), for scrobbling
+	queueGen     uint64  // one per queue replacement; late hand-over finds belong to one generation
+	openWait     map[uint64]chan error
+	srcMu        sync.Mutex // StartSource and StopSource one at a time
+	art          artCache
+	origin       *Origin         // where the queue was started from, if known (see remember.go)
+	originIDs    map[string]bool // the ids of that list's songs
+	rem          rememberState
+	lyrics       map[string]*subsonic.Lyrics // by song id; nil value: the server has none
+	lyricsFor    uint64                      // the queue uid the published lyrics are for
+	lyricsMissed uint64                      // the queue uid whose lyrics couldn't be fetched
+	listen       listening
+	scrobble     bool
+	gapless      bool
+
+	downloadsOff bool
+	online       bool
+	offlineSince time.Time
+	confirming   chan struct{} // a ping checking a failed request is under way
+	netPoke      chan struct{}
 
 	src       *ms.Source
 	srcErr    error
@@ -104,7 +118,8 @@ func New(o Options) (*Core, error) {
 		o.Logf = func(string, ...any) {}
 	}
 	c := &Core{opts: o, q: queue.New(o.Seed), lyrics: map[string]*subsonic.Lyrics{}, scrobble: o.Scrobble,
-		gapless: o.Gapless, changes: make(chan string, 64), quit: make(chan struct{}), openWait: map[uint64]chan error{}}
+		gapless: o.Gapless, changes: make(chan string, 64), quit: make(chan struct{}), openWait: map[uint64]chan error{},
+		online: true, netPoke: make(chan struct{}, 1), downloadsOff: o.DownloadsOff}
 	c.rem.file, c.rem.remember = o.QueueFile, o.RememberQueue
 	p, err := player.New(player.Options{AudioOutput: o.AudioOutput, Volume: o.Volume, Gapless: o.Gapless}, c.playerEvent)
 	if err != nil {
@@ -119,9 +134,11 @@ func New(o Options) (*Core, error) {
 			}
 		}
 	}
+	c.offlineAccount()
 	go c.notifier()
 	go c.ticker()
 	c.restoreSaved()
+	go c.watcher()
 	return c, nil
 }
 
@@ -160,7 +177,7 @@ func (c *Core) notifier() {
 					break drain
 				}
 			}
-			for _, k := range []string{"account", "queue", "state", "lyrics", "consumers"} {
+			for _, k := range []string{"account", "connection", "queue", "state", "lyrics", "consumers"} {
 				if pending[k] && c.opts.OnChange != nil {
 					c.opts.OnChange(k)
 				}
@@ -228,9 +245,40 @@ func (c *Core) SignIn(ctx context.Context, server, user, password string) error 
 		c.changed("queue")
 		c.publishAll()
 	}
+	c.setOnline(true)
+	c.offlineAccount()
 	c.changed("account")
 	c.restoreSaved()
+	go c.syncDownloads()
 	return nil
+}
+
+// offlineAccount shows the downloads of the account signed in (none when signed out).
+func (c *Core) offlineAccount() {
+	if c.opts.Offline == nil {
+		return
+	}
+	c.mu.Lock()
+	var a subsonic.Auth
+	if c.client != nil {
+		a = c.client.Auth()
+	}
+	c.mu.Unlock()
+	if c.downloadsOff {
+		a = subsonic.Auth{}
+	}
+	c.opts.Offline.SetAccount(a.Server, a.User)
+}
+
+// SetDownloads turns the downloads on or off (off keeps the files but neither uses nor fetches them).
+func (c *Core) SetDownloads(on bool) {
+	c.mu.Lock()
+	c.downloadsOff = !on
+	c.mu.Unlock()
+	c.offlineAccount()
+	if on {
+		go c.syncDownloads()
+	}
 }
 
 // SignOut forgets the login, stops playback and empties the queue.
@@ -246,6 +294,7 @@ func (c *Core) SignOut() error {
 	c.mu.Unlock()
 	c.p.Stop()
 	c.forgetFile()
+	c.offlineAccount() // the downloads stay on disk for the next sign-in
 	c.changed("account")
 	c.changed("queue")
 	c.publishAll()

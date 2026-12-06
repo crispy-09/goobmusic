@@ -10,9 +10,10 @@
 //   { view: 'artist', id, title? }
 //   { view: 'playlist', id, title? }
 //   { view: 'shelf', kind, title }            "Show all" of a Home shelf (kind: an album list type)
+//   { view: 'downloads' }                     what is downloaded and downloading
 // Views not listed fall back to Home.
 
-export const views = ['home', 'albums', 'artists', 'songs', 'playlists', 'liked', 'search', 'album', 'artist', 'playlist', 'shelf']
+export const views = ['home', 'albums', 'artists', 'songs', 'playlists', 'liked', 'search', 'album', 'artist', 'playlist', 'shelf', 'downloads']
 
 export const nav = $state({
   route: { view: 'home' },

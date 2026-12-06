@@ -16,6 +16,8 @@
   import ShownIn from '../panes/ShownIn.svelte'
   import General from '../panes/General.svelte'
   import Appearance from '../panes/Appearance.svelte'
+  import Downloads from '../panes/Downloads.svelte'
+  import ArrowDownToLine from '@lucide/svelte/icons/arrow-down-to-line'
   import Palette from '@lucide/svelte/icons/palette'
   import { nav } from '../lib/nav.svelte.js'
 
@@ -30,6 +32,7 @@
   const panes = [
     { id: 'server', label: 'Server', icon: ServerIcon },
     { id: 'playback', label: 'Playback', icon: SlidersHorizontal },
+    { id: 'downloads', label: 'Downloads', icon: ArrowDownToLine },
     { id: 'home', label: 'Home', icon: House },
     { id: 'appearance', label: 'Appearance', icon: Palette },
     { id: 'shownin', label: 'Shown in', icon: Cast },
@@ -59,6 +62,7 @@
     {#key pane}
       {#if pane === 'server'}<Server />
       {:else if pane === 'playback'}<Playback />
+      {:else if pane === 'downloads'}<Downloads />
       {:else if pane === 'shownin'}<ShownIn />
       {:else if pane === 'general'}<General />
       {:else if pane === 'appearance'}<Appearance />

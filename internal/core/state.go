@@ -189,6 +189,8 @@ type LyricsView struct {
 	UID     uint64     `json:"uid"`
 	Loading bool       `json:"loading"`
 	Lyrics  *ms.Lyrics `json:"lyrics"`
+	// Unavailable: they couldn't be fetched (the server unreachable or failing); Lyrics is nil.
+	Unavailable bool `json:"unavailable"`
 }
 
 // Lyrics are the current item's lyrics.
@@ -201,6 +203,9 @@ func (c *Core) Lyrics() LyricsView {
 	}
 	l, have := c.lyrics[it.Song.ID]
 	if !have {
+		if c.lyricsMissed == it.UID {
+			return LyricsView{UID: it.UID, Unavailable: true}
+		}
 		return LyricsView{UID: it.UID, Loading: true}
 	}
 	cl := contractLyrics(it.Song.ID, l)
@@ -247,6 +252,16 @@ func (c *Core) loadLyrics() {
 		c.publishLyrics(contractLyrics(it.Song.ID, l))
 		return
 	}
+	if c.opts.Offline != nil { // kept with a downloaded song
+		if l, ok := c.opts.Offline.Lyrics(it.Song.ID); ok {
+			c.mu.Lock()
+			c.lyrics[it.Song.ID] = l
+			c.mu.Unlock()
+			c.changed("lyrics")
+			c.publishLyrics(contractLyrics(it.Song.ID, l))
+			return
+		}
+	}
 	c.publishLyrics(contractLyrics(it.Song.ID, nil)) // the track changed: none yet
 	if cl == nil {
 		return
@@ -255,9 +270,18 @@ func (c *Core) loadLyrics() {
 		ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
 		defer cancel()
 		l, err := cl.Lyrics(ctx, it.Song)
+		c.NetResult(err)
 		if err != nil {
 			c.opts.Logf("lyrics: %v", err)
-			return // not cached: tried again next time the song plays
+			// none to show now (the window stops "looking"); not cached: asked again when the song plays next
+			c.mu.Lock()
+			c.lyricsMissed = it.UID
+			still := c.lyricsFor == it.UID
+			c.mu.Unlock()
+			if still {
+				c.changed("lyrics")
+			}
+			return
 		}
 		c.mu.Lock()
 		if len(c.lyrics) > 500 {
@@ -333,20 +357,30 @@ func (c *Core) countListening(dt time.Duration) {
 		c.listen.submitted = true
 	}
 	started := c.listen.started
+	online, off := c.online, c.opts.Offline
 	c.mu.Unlock()
-	if sendNow {
+	if sendNow && online {
 		go func() {
 			ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
 			defer cancel()
-			cl.Scrobble(ctx, it.Song.ID, false, time.Now())
+			c.NetResult(cl.Scrobble(ctx, it.Song.ID, false, time.Now()))
 		}()
 	}
 	if submit {
 		go func() {
+			if !online && off != nil {
+				off.QueueScrobble(it.Song.ID, started) // sent when the server answers again
+				return
+			}
 			ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
 			defer cancel()
-			if err := cl.Scrobble(ctx, it.Song.ID, true, started); err != nil {
+			err := cl.Scrobble(ctx, it.Song.ID, true, started)
+			c.NetResult(err)
+			if err != nil {
 				c.opts.Logf("scrobble: %v", err)
+				if subsonic.IsUnreachable(err) && off != nil {
+					off.QueueScrobble(it.Song.ID, started)
+				}
 			}
 		}()
 	}

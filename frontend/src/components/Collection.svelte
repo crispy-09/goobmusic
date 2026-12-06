@@ -1,6 +1,7 @@
 <!--
   An album or playlist page: the header (cover, title, artist or owner, year, count, total time; Play or Pause,
-  Shuffle and ⋯ with Play next, Add to queue, Add to playlist and, for albums, Go to artist), then its songs.
+  Shuffle, Download (DownloadControl: with "Keep downloaded" once downloaded) and ⋯ with Play next, Add to queue,
+  Add to playlist and, for albums, Go to artist), then its songs.
   The page scrolls as one, the songs drawn a screenful at a time.
 -->
 <script>
@@ -17,6 +18,7 @@
   import Skeleton from './Skeleton.svelte'
   import Empty from './Empty.svelte'
   import AddToPlaylist from './AddToPlaylist.svelte'
+  import DownloadControl from './DownloadControl.svelte'
   import { cached, libraryState } from '../lib/library.svelte.js'
   import { music, player, isPlayingFrom } from '../lib/music.svelte.js'
   import { navigate } from '../lib/nav.svelte.js'
@@ -89,7 +91,7 @@
         <Button variant="primary" icon={playing ? Pause : Play} disabled={!songs.length} onclick={playButton}>{playing ? 'Pause' : 'Play'}</Button>
         <Button icon={Shuffle} disabled={!songs.length} onclick={() => playAll(songs, true, { view: kind, id })}>Shuffle</Button>
         <IconButton icon={Ellipsis} label="More" aria-haspopup="menu" disabled={!songs.length} onclick={(e) => (menu = { open: true, anchor: e.currentTarget.getBoundingClientRect() })} />
-        <!-- room here for a download button -->
+        <DownloadControl {kind} {id} disabled={!songs.length} />
       {/snippet}
     </PageHeader>
     {#if songs.length}

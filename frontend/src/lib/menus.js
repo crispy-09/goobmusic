@@ -9,6 +9,9 @@ import Disc3 from '@lucide/svelte/icons/disc-3'
 import MicVocal from '@lucide/svelte/icons/mic-vocal'
 import Heart from '@lucide/svelte/icons/heart'
 import HeartOff from '@lucide/svelte/icons/heart-off'
+import ArrowDownToLine from '@lucide/svelte/icons/arrow-down-to-line'
+import Trash2 from '@lucide/svelte/icons/trash-2'
+import { downloads, downloadsOn, keptAs, songState } from './downloads.svelte.js'
 import { player, enqueue } from './music.svelte.js'
 import { navigate } from './nav.svelte.js'
 import { isLiked, setLiked, albumSongs } from './library.svelte.js'
@@ -48,10 +51,20 @@ export function songItems(s, { play, inAlbum = false, addTo, onliked } = {}) {
     { separator: true },
     { label: liked ? 'Unlike' : 'Like', icon: liked ? HeartOff : Heart, onSelect: async () => { if (await setLiked(s, !liked)) onliked?.(s, !liked) } },
     ...(addTo ? [{ label: 'Add to playlist…', icon: ListPlus, onSelect: () => addTo([s]) }] : []),
+    ...downloadItems(s),
     ...((s.albumId && !inAlbum) || s.artistId ? [{ separator: true }] : []),
     ...(!inAlbum && s.albumId ? [{ label: 'Go to album', icon: Disc3, onSelect: () => navigate({ view: 'album', id: s.albumId, title: s.album }) }] : []),
     ...(s.artistId ? [{ label: 'Go to artist', icon: MicVocal, onSelect: () => navigate({ view: 'artist', id: s.artistId, title: s.artist }) }] : []),
   ]
+}
+
+/** "Download" for a song not kept, "Remove download" for one downloaded on its own (a song kept as part of an
+ * album or playlist is removed with it). */
+function downloadItems(s) {
+  if (!downloadsOn()) return []
+  if (keptAs('song', s.id)) return [{ label: 'Remove download', icon: Trash2, onSelect: () => downloads.removeSongs([s]) }]
+  if (songState(s)) return []
+  return [{ label: 'Download', icon: ArrowDownToLine, onSelect: () => downloads.addSongs([s]) }]
 }
 
 /** A group of songs (an album, a playlist): queue them, add them to a playlist, and optionally go to the artist. */

@@ -315,6 +315,7 @@ func (c *Core) refreshQueue(cl *subsonic.Client, gen uint64) {
 	}
 	pool(albums, func(id string) error {
 		_, songs, err := cl.Album(ctx, id)
+		c.NetResult(err)
 		switch {
 		case err == nil:
 			mu.Lock()
@@ -339,6 +340,7 @@ func (c *Core) refreshQueue(cl *subsonic.Client, gen uint64) {
 	}
 	pool(rest, func(id string) error {
 		s, err := cl.Song(ctx, id)
+		c.NetResult(err)
 		switch {
 		case err == nil:
 			mu.Lock()

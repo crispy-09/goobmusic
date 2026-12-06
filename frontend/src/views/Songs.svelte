@@ -12,6 +12,9 @@
   import SongList from '../components/SongList.svelte'
   import Skeleton from '../components/Skeleton.svelte'
   import Empty from '../components/Empty.svelte'
+  import DownloadedFilter from '../components/DownloadedFilter.svelte'
+  import { offlineNow } from '../lib/downloads.svelte.js'
+  import { libraryState } from '../lib/library.svelte.js'
   import { keepScroll } from '../lib/scroll.js'
   import { playAll } from '../lib/menus.js'
   import { errorText, plural } from '../lib/util.js'
@@ -24,26 +27,41 @@
   let done = $state(false)
   let busy = false
 
+  // "Downloaded" (or the server unreachable): every downloaded song at once.
+  const showDownloaded = $derived(offlineNow() || libraryState.downloaded)
+  let mode = null
+  $effect(() => {
+    const d = showDownloaded
+    if (mode === d) return
+    mode = d
+    songs = null
+    error = ''
+    done = false
+    busy = false
+    more()
+  })
+
   async function more() {
     if (busy || done) return
     busy = true
+    const d = mode
     try {
-      const page = (await Music.Songs(songs?.length ?? 0, PAGE)) ?? []
+      const page = (await (d ? Music.DownloadedSongs() : Music.Songs(songs?.length ?? 0, PAGE))) ?? []
+      if (d !== mode) return
       songs = [...(songs ?? []), ...page]
-      done = page.length < PAGE
+      done = d || page.length < PAGE
     } catch (e) {
       if (!songs) error = errorText(e, "Couldn't load the songs.")
       else toast(errorText(e, "Couldn't load more songs."), { tone: 'error' })
       done = true
     } finally {
-      busy = false
+      if (d === mode) busy = false
     }
   }
-  more()
 
   async function shuffle() {
     try {
-      const pick = (await Music.RandomSongs(200)) ?? []
+      const pick = mode ? [...songs].sort(() => Math.random() - 0.5).slice(0, 500) : (await Music.RandomSongs(200)) ?? []
       await playAll(pick, false, null)
     } catch (e) {
       toast(errorText(e, "Couldn't shuffle the library."), { tone: 'error' })
@@ -54,6 +72,7 @@
 <div class="view gk-scroll" use:keepScroll={route}>
   <PaneHeader title="Songs" note={songs?.length ? (done ? plural(songs.length, 'song') : `${songs.length}+ songs`) : ''}>
     {#snippet actions()}
+      <DownloadedFilter />
       <Button size="sm" icon={Shuffle} disabled={!songs?.length} onclick={shuffle}>Shuffle all</Button>
     {/snippet}
   </PaneHeader>
@@ -65,7 +84,7 @@
     {:else if songs.length}
       <SongList {songs} numbers="cover" label="Songs" onend={done ? undefined : more} playLimit={500} />
     {:else}
-      <Empty icon={Music2} title="No songs yet" text="Songs on your server show up here." />
+      <Empty icon={Music2} title={showDownloaded ? 'No songs downloaded' : 'No songs yet'} text={showDownloaded ? 'Download a song from its menu, or an album or playlist from its page.' : 'Songs on your server show up here.'} />
     {/if}
   </div>
 </div>

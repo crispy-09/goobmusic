@@ -9,7 +9,13 @@ import (
 	"goobmusic/internal/subsonic"
 )
 
+// entry is what mpv plays for a queue item: the downloaded file when there is one, else the server's stream.
 func (c *Core) entry(it queue.Item) player.Entry {
+	if c.opts.Offline != nil {
+		if f := c.opts.Offline.File(it.Song.ID); f != "" {
+			return player.Entry{UID: it.UID, URL: f}
+		}
+	}
 	return player.Entry{UID: it.UID, URL: c.client.StreamURL(it.Song.ID)}
 }
 
@@ -74,6 +80,7 @@ func (c *Core) followLocked() {
 const (
 	msgUnplayable = "Couldn't play these songs. The server may be unreachable."
 	msgLost       = "Lost the connection to the server. Press play to try again."
+	msgOffline    = "The server can't be reached, and these songs aren't downloaded."
 )
 
 // playerEvent runs on the player's goroutine.
@@ -188,6 +195,9 @@ func (c *Core) failedLocked(e player.Event, cutShort bool) {
 	c.p.Stop()
 	c.resumeAt = pos
 	c.problem = msgUnplayable
+	if !c.online {
+		c.problem = msgOffline
+	}
 	if cutShort || e.Pos > 0 {
 		c.problem = msgLost
 	}

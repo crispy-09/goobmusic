@@ -105,6 +105,8 @@
   <Empty icon={MicVocal} text="Lyrics show up here while a song plays." />
 {:else if !ours || view.loading}
   <Empty text="Looking for lyrics…" delay={800} />
+{:else if view.unavailable}
+  <Empty icon={MicVocal} text="The lyrics can't be fetched right now." />
 {:else if !lines.length}
   <Empty icon={MicVocal} text="No lyrics for this song." />
 {:else}

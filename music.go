@@ -10,6 +10,7 @@ import (
 	"time"
 
 	"goobmusic/internal/core"
+	"goobmusic/internal/offline"
 	"goobmusic/internal/subsonic"
 
 	"github.com/wailsapp/wails/v3/pkg/application"
@@ -19,7 +20,12 @@ import (
 // the event "music:changed" (data: "state", "queue", "lyrics", "account" or "consumers"); the window then asks for
 // what changed.
 type Music struct {
-	c *core.Core
+	c   *core.Core
+	off *offline.Manager // nil: no downloads
+	// downloadsOn is the setting "downloads" (the feature's switch)
+	downloadsOn func() bool
+	settings    *Settings
+	appFolder   string
 }
 
 func ctx() (context.Context, context.CancelFunc) {
@@ -62,123 +68,140 @@ type PlaylistPage struct {
 	Songs    []subsonic.Song   `json:"songs"`
 }
 
-func (m *Music) Artists() ([]subsonic.Artist, error) {
+// errNotKept: the server can't be reached and what was asked for isn't downloaded.
+var errNotKept = errors.New("The server can't be reached, and this isn't downloaded.")
+
+// lib runs a library call against the server. While the server can't be reached (known, or found by this call),
+// the downloaded library answers instead through off (nil: no offline answer); ok false from off means it isn't
+// downloaded either.
+func lib[T any](m *Music, timeout time.Duration, call func(context.Context, *subsonic.Client) (T, error), off func(*offline.Manager) (T, bool)) (T, error) {
+	var zero T
+	offline := func() (T, error) {
+		if m.off != nil && off != nil && m.downloadsOn() {
+			if v, ok := off(m.off); ok {
+				return v, nil
+			}
+		}
+		return zero, errNotKept
+	}
 	cl, err := m.client()
 	if err != nil {
-		return nil, err
+		return zero, err
 	}
-	c, cancel := ctx()
+	if !m.c.Online() {
+		return offline()
+	}
+	c, cancel := context.WithTimeout(context.Background(), timeout)
 	defer cancel()
-	return cl.Artists(c)
+	v, err := call(c, cl)
+	m.c.NetResult(err)
+	if err != nil && subsonic.IsUnreachable(err) {
+		return offline()
+	}
+	return v, err
+}
+
+const callTimeout = 30 * time.Second
+
+func (m *Music) Artists() ([]subsonic.Artist, error) {
+	return lib(m, callTimeout, func(c context.Context, cl *subsonic.Client) ([]subsonic.Artist, error) { return cl.Artists(c) },
+		func(o *offline.Manager) ([]subsonic.Artist, bool) { return o.Artists(), true })
 }
 
 func (m *Music) Artist(id string) (ArtistPage, error) {
-	cl, err := m.client()
-	if err != nil {
-		return ArtistPage{}, err
-	}
-	c, cancel := ctx()
-	defer cancel()
-	a, al, err := cl.Artist(c, id)
-	return ArtistPage{a, al}, err
+	return lib(m, callTimeout, func(c context.Context, cl *subsonic.Client) (ArtistPage, error) {
+		a, al, err := cl.Artist(c, id)
+		return ArtistPage{a, al}, err
+	}, func(o *offline.Manager) (ArtistPage, bool) {
+		a, al, ok := o.Artist(id)
+		return ArtistPage{a, al}, ok
+	})
 }
 
 // Albums lists every album, sorted by kind (alphabeticalByName, alphabeticalByArtist, newest, recent, frequent).
 func (m *Music) Albums(kind string) ([]subsonic.Album, error) {
-	cl, err := m.client()
-	if err != nil {
-		return nil, err
-	}
-	c, cancel := context.WithTimeout(context.Background(), 2*time.Minute)
-	defer cancel()
-	return cl.AllAlbums(c, kind)
+	return lib(m, 2*time.Minute, func(c context.Context, cl *subsonic.Client) ([]subsonic.Album, error) { return cl.AllAlbums(c, kind) },
+		func(o *offline.Manager) ([]subsonic.Album, bool) { return o.Albums(kind), true })
 }
 
 func (m *Music) Album(id string) (AlbumPage, error) {
-	cl, err := m.client()
-	if err != nil {
-		return AlbumPage{}, err
-	}
-	c, cancel := ctx()
-	defer cancel()
-	a, s, err := cl.Album(c, id)
-	return AlbumPage{a, s}, err
+	return lib(m, callTimeout, func(c context.Context, cl *subsonic.Client) (AlbumPage, error) {
+		a, s, err := cl.Album(c, id)
+		return AlbumPage{a, s}, err
+	}, func(o *offline.Manager) (AlbumPage, bool) {
+		a, s, ok := o.Album(id)
+		return AlbumPage{a, s}, ok
+	})
 }
 
 // Playlists lists the user's own playlists, or with shared also those other users made public.
 func (m *Music) Playlists(shared bool) ([]subsonic.Playlist, error) {
-	c, cancel := ctx()
-	defer cancel()
-	return m.c.Playlists(c, shared)
+	user := m.c.Account().User
+	return lib(m, callTimeout, func(c context.Context, _ *subsonic.Client) ([]subsonic.Playlist, error) {
+		return m.c.Playlists(c, shared)
+	},
+		func(o *offline.Manager) ([]subsonic.Playlist, bool) {
+			return subsonic.OwnPlaylists(o.Playlists(), user, shared), true
+		})
 }
 
 func (m *Music) Playlist(id string) (PlaylistPage, error) {
-	cl, err := m.client()
-	if err != nil {
-		return PlaylistPage{}, err
-	}
-	c, cancel := ctx()
-	defer cancel()
-	p, s, err := cl.Playlist(c, id)
-	return PlaylistPage{p, s}, err
+	return lib(m, callTimeout, func(c context.Context, cl *subsonic.Client) (PlaylistPage, error) {
+		p, s, err := cl.Playlist(c, id)
+		return PlaylistPage{p, s}, err
+	}, func(o *offline.Manager) (PlaylistPage, bool) {
+		p, s, ok := o.Playlist(id)
+		return PlaylistPage{p, s}, ok
+	})
 }
 
 func (m *Music) Liked() (subsonic.Starred, error) {
-	cl, err := m.client()
-	if err != nil {
-		return subsonic.Starred{}, err
-	}
-	c, cancel := ctx()
-	defer cancel()
-	return cl.Starred(c)
+	return lib(m, callTimeout, func(c context.Context, cl *subsonic.Client) (subsonic.Starred, error) { return cl.Starred(c) },
+		func(o *offline.Manager) (subsonic.Starred, bool) { return o.Liked(), true })
 }
 
 func (m *Music) Search(query string) (subsonic.SearchResult, error) {
-	cl, err := m.client()
-	if err != nil {
-		return subsonic.SearchResult{}, err
-	}
 	query = strings.TrimSpace(query)
 	if query == "" {
 		return subsonic.SearchResult{}, nil
 	}
-	c, cancel := ctx()
-	defer cancel()
-	return cl.Search(c, query, 50, 24, 12, 0)
+	return lib(m, callTimeout, func(c context.Context, cl *subsonic.Client) (subsonic.SearchResult, error) {
+		return cl.Search(c, query, 50, 24, 12, 0)
+	}, func(o *offline.Manager) (subsonic.SearchResult, bool) { return o.Search(query), true })
 }
 
 // AlbumList is one page of albums of a kind (newest, recent, frequent, random, starred, alphabeticalByName, ...),
 // for Home's shelves and their "Show all" pages.
 func (m *Music) AlbumList(kind string, size, offset int) ([]subsonic.Album, error) {
-	cl, err := m.client()
-	if err != nil {
-		return nil, err
-	}
-	c, cancel := ctx()
-	defer cancel()
-	return cl.AlbumList(c, kind, max(1, min(size, 500)), max(0, offset))
+	return lib(m, callTimeout, func(c context.Context, cl *subsonic.Client) ([]subsonic.Album, error) {
+		return cl.AlbumList(c, kind, max(1, min(size, 500)), max(0, offset))
+	}, func(o *offline.Manager) ([]subsonic.Album, bool) {
+		if kind == "frequent" || kind == "starred" {
+			return []subsonic.Album{}, true // not known offline
+		}
+		all := o.Albums(kind)
+		from := min(max(0, offset), len(all))
+		return all[from:min(len(all), from+max(1, size))], true
+	})
 }
 
 // RandomSongs is a random pick of songs.
 func (m *Music) RandomSongs(size int) ([]subsonic.Song, error) {
-	cl, err := m.client()
-	if err != nil {
-		return nil, err
-	}
-	c, cancel := ctx()
-	defer cancel()
-	return cl.RandomSongs(c, max(1, min(size, 500)))
+	return lib(m, callTimeout, func(c context.Context, cl *subsonic.Client) ([]subsonic.Song, error) {
+		return cl.RandomSongs(c, max(1, min(size, 500)))
+	}, func(o *offline.Manager) ([]subsonic.Song, bool) { return o.RandomSongs(size), true })
 }
 
 // Songs is one page of every song in the library (count at most 500).
 func (m *Music) Songs(offset, count int) ([]subsonic.Song, error) {
-	cl, err := m.client()
-	if err != nil {
-		return nil, err
-	}
-	c, cancel := ctx()
-	defer cancel()
-	return cl.Songs(c, max(0, offset), max(1, min(count, 500)))
+	return lib(m, callTimeout, func(c context.Context, cl *subsonic.Client) ([]subsonic.Song, error) {
+		return cl.Songs(c, max(0, offset), max(1, min(count, 500)))
+	}, func(o *offline.Manager) ([]subsonic.Song, bool) { return page(o.Songs(), offset, count), true })
+}
+
+func page[T any](all []T, offset, count int) []T {
+	from := min(max(0, offset), len(all))
+	return all[from:min(len(all), from+max(1, min(count, 500)))]
 }
 
 // ArtistExtras is what an artist page shows besides the albums; each part is empty when the server has none.
@@ -187,16 +210,19 @@ type ArtistExtras struct {
 	Similar  []subsonic.Artist `json:"similar"`
 }
 
-// ArtistExtras asks for the artist's top songs and similar artists. A server without either call gives empty
-// lists, not an error.
+// ArtistExtras asks for the artist's top songs and similar artists. A server without either call (or one that
+// can't be reached) gives empty lists, not an error.
 func (m *Music) ArtistExtras(id, name string) (ArtistExtras, error) {
+	x := ArtistExtras{TopSongs: []subsonic.Song{}, Similar: []subsonic.Artist{}}
 	cl, err := m.client()
 	if err != nil {
-		return ArtistExtras{}, err
+		return x, err
+	}
+	if !m.c.Online() {
+		return x, nil
 	}
 	c, cancel := ctx()
 	defer cancel()
-	var x ArtistExtras
 	var wg sync.WaitGroup
 	wg.Go(func() { x.TopSongs, _ = cl.TopSongs(c, name, 10) })
 	wg.Go(func() { x.Similar, _ = cl.SimilarArtists(c, id, 12) })
@@ -212,55 +238,60 @@ func (m *Music) ArtistExtras(id, name string) (ArtistExtras, error) {
 
 // SearchSongs is a further page of songs for a search (the results page's "more").
 func (m *Music) SearchSongs(query string, offset int) ([]subsonic.Song, error) {
-	cl, err := m.client()
-	if err != nil {
-		return nil, err
-	}
 	query = strings.TrimSpace(query)
 	if query == "" {
 		return nil, nil
 	}
+	return lib(m, callTimeout, func(c context.Context, cl *subsonic.Client) ([]subsonic.Song, error) {
+		r, err := cl.Search(c, query, 100, 0, 0, max(0, offset))
+		return r.Songs, err
+	}, func(o *offline.Manager) ([]subsonic.Song, bool) { return []subsonic.Song{}, true })
+}
+
+// errOfflineChange: changes need the server.
+var errOfflineChange = errors.New("The server can't be reached. Try again when it's back.")
+
+// change runs a call that changes something on the server (not possible offline).
+func (m *Music) change(call func(context.Context, *subsonic.Client) error) error {
+	cl, err := m.client()
+	if err != nil {
+		return err
+	}
+	if !m.c.Online() && !m.c.CheckServer() {
+		return errOfflineChange
+	}
 	c, cancel := ctx()
 	defer cancel()
-	r, err := cl.Search(c, query, 100, 0, 0, max(0, offset))
-	return r.Songs, err
+	err = call(c, cl)
+	m.c.NetResult(err)
+	if subsonic.IsUnreachable(err) {
+		return errOfflineChange
+	}
+	return err
 }
 
 // AddToPlaylist appends songs to one of the user's playlists.
 func (m *Music) AddToPlaylist(playlistID string, songIDs []string) error {
-	cl, err := m.client()
-	if err != nil {
-		return err
-	}
-	c, cancel := ctx()
-	defer cancel()
-	return cl.AddToPlaylist(c, playlistID, songIDs...)
+	return m.change(func(c context.Context, cl *subsonic.Client) error { return cl.AddToPlaylist(c, playlistID, songIDs...) })
 }
 
 // CreatePlaylist makes a new playlist holding the given songs.
 func (m *Music) CreatePlaylist(name string, songIDs []string) (subsonic.Playlist, error) {
-	cl, err := m.client()
-	if err != nil {
-		return subsonic.Playlist{}, err
-	}
 	name = strings.TrimSpace(name)
 	if name == "" {
 		return subsonic.Playlist{}, errors.New("A playlist needs a name")
 	}
-	c, cancel := ctx()
-	defer cancel()
-	return cl.CreatePlaylist(c, name, songIDs...)
+	var p subsonic.Playlist
+	err := m.change(func(c context.Context, cl *subsonic.Client) (err error) {
+		p, err = cl.CreatePlaylist(c, name, songIDs...)
+		return err
+	})
+	return p, err
 }
 
 // SetLiked stars or unstars a song.
 func (m *Music) SetLiked(songID string, on bool) error {
-	cl, err := m.client()
-	if err != nil {
-		return err
-	}
-	c, cancel := ctx()
-	defer cancel()
-	return cl.Star(c, on, songID)
+	return m.change(func(c context.Context, cl *subsonic.Client) error { return cl.Star(c, on, songID) })
 }
 
 // --- playing ---
@@ -327,9 +358,7 @@ func (cc *coverCache) fetch(ctx context.Context, k string, get func(context.Cont
 	cc.mu.Unlock()
 	if !waiting {
 		// not tied to the first caller's request: others may still want it if that one goes away
-		fctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
-		f.it, f.err = get(fctx)
-		cancel()
+		f.it, f.err = get(context.Background()) // get sets its own time limits
 		if f.err == nil {
 			cc.put(k, f.it)
 		}
@@ -389,9 +418,11 @@ func (cc *coverCache) put(k string, it coverItem) {
 	}
 }
 
-func coverMiddleware(c *core.Core) application.Middleware {
+func coverMiddleware(c *core.Core, off *offline.Manager) application.Middleware {
 	cache := &coverCache{}
-	sem := make(chan struct{}, 4) // a few at a time, so covers don't starve the music stream
+	// a few at a time, so covers don't starve the music stream; newest first, so after a fast scroll the covers
+	// in view come before the ones scrolled past
+	sem := newLIFO(6)
 	return func(next http.Handler) http.Handler {
 		return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 			if !strings.HasPrefix(r.URL.Path, "/cover/") {
@@ -409,14 +440,33 @@ func coverMiddleware(c *core.Core) application.Middleware {
 				http.NotFound(w, r)
 				return
 			}
-			it, err := cache.fetch(r.Context(), key, func(cx context.Context) (coverItem, error) {
-				select {
-				case sem <- struct{}{}:
-				case <-cx.Done():
-					return coverItem{}, cx.Err()
+			// kept with a download: from disk (also with the server unreachable)
+			if off != nil && size <= 600 {
+				if data, ok := off.Cover(id); ok {
+					w.Header().Set("Content-Type", http.DetectContentType(data))
+					w.Header().Set("Cache-Control", "max-age=3600")
+					w.Write(data)
+					return
 				}
-				defer func() { <-sem }()
+			}
+			if !c.Online() {
+				http.NotFound(w, r)
+				return
+			}
+			it, err := cache.fetch(r.Context(), key, func(bg context.Context) (coverItem, error) {
+				wait, cancelWait := context.WithTimeout(bg, 2*time.Minute) // a long wait after a fast scroll
+				err := sem.acquire(wait)
+				cancelWait()
+				if err != nil {
+					return coverItem{}, err
+				}
+				defer sem.release()
+				cx, cancel := context.WithTimeout(bg, 20*time.Second) // the fetch itself
+				defer cancel()
 				data, mime, err := cl.Cover(cx, id, size)
+				if subsonic.IsUnreachable(err) {
+					c.NetResult(err)
+				}
 				return coverItem{data: data, mime: mime, used: time.Now()}, err
 			})
 			if err != nil {
@@ -428,4 +478,54 @@ func coverMiddleware(c *core.Core) application.Middleware {
 			w.Write(it.data)
 		})
 	}
+}
+
+// lifo lets n holders in at a time; of those waiting, the one that came last goes first.
+type lifo struct {
+	mu      sync.Mutex
+	free    int
+	waiting []chan struct{}
+}
+
+func newLIFO(n int) *lifo { return &lifo{free: n} }
+
+func (l *lifo) acquire(ctx context.Context) error {
+	l.mu.Lock()
+	if l.free > 0 {
+		l.free--
+		l.mu.Unlock()
+		return nil
+	}
+	ch := make(chan struct{})
+	l.waiting = append(l.waiting, ch)
+	l.mu.Unlock()
+	select {
+	case <-ch:
+		return nil
+	case <-ctx.Done():
+		l.mu.Lock()
+		for i, w := range l.waiting {
+			if w == ch {
+				l.waiting = append(l.waiting[:i], l.waiting[i+1:]...)
+				l.mu.Unlock()
+				return ctx.Err()
+			}
+		}
+		l.mu.Unlock()
+		// handed the place just as the wait ended: pass it on
+		l.release()
+		return ctx.Err()
+	}
+}
+
+func (l *lifo) release() {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	if n := len(l.waiting); n > 0 {
+		ch := l.waiting[n-1]
+		l.waiting = l.waiting[:n-1]
+		close(ch)
+		return
+	}
+	l.free++
 }

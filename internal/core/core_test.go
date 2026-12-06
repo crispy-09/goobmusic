@@ -21,10 +21,12 @@ import (
 
 var mock *mocksubsonic.Server
 var mockURL string
+var mockDir string // the mock's generated files (another mock server can reuse them)
 
 func TestMain(m *testing.M) {
 	dir, _ := os.MkdirTemp("", "goobmusic-core")
 	var err error
+	mockDir = dir
 	mock, err = mocksubsonic.New(dir)
 	if err != nil {
 		fmt.Println(err)

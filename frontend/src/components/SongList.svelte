@@ -1,7 +1,8 @@
 <!--
   A list of songs, drawn a screenful at a time (VirtualList), so thousands of rows scroll smoothly. Each row: the
   number (a play button on hover, a playing mark on the song playing) or the cover, title and artist, the album on
-  wide lists, like, length, a status slot (`status` snippet, for a future download state) and the ⋯ menu.
+  wide lists, like, length, a status slot (the download state, DownloadMark; a `status` snippet replaces it) and
+  the ⋯ menu.
   Click chooses a row; double-click, Enter or the hover button plays from it; right-click, ⋯, the menu key or
   Shift+F10 opens its menu. ↑/↓, Home/End and Page Up/Down move between rows.
   numbers: 'track' (album pages) | 'index' | 'cover'
@@ -18,6 +19,8 @@
   import VirtualList from './VirtualList.svelte'
   import Cover from './Cover.svelte'
   import LikeButton from './LikeButton.svelte'
+  import DownloadMark from './DownloadMark.svelte'
+  import { downloadsOn } from '../lib/downloads.svelte.js'
   import AddToPlaylist from './AddToPlaylist.svelte'
   import { music, player } from '../lib/music.svelte.js'
   import { isLiked } from '../lib/library.svelte.js'
@@ -105,6 +108,7 @@
   class="songs"
   class:covers={numbers === 'cover'}
   class:album={showAlbum}
+  class:nostatus={!status && !downloadsOn()}
   role="listbox"
   aria-label={label}
   tabindex={rowShown ? -1 : 0}
@@ -158,7 +162,7 @@
         {/if}
         <span class="like" class:on={isLiked(s)}><LikeButton song={s} size="sm" onchange={onliked} /></span>
         <span class="time">{s.duration ? formatTime(s.duration) : ''}</span>
-        <span class="status">{@render status?.(s)}</span>
+        <span class="status">{#if status}{@render status(s)}{:else}<DownloadMark song={s} />{/if}</span>
         <span class="more">
           <IconButton
             icon={Ellipsis}
@@ -218,8 +222,9 @@
   .link { border: none; background: none; padding: 0; color: inherit; font: inherit; text-align: left; max-width: 100%; overflow: hidden; text-overflow: ellipsis; }
   .link:hover { text-decoration: underline; color: var(--text); }
   .time { font-size: var(--text-md); color: var(--text-2); font-variant-numeric: tabular-nums; text-align: right; }
-  .status:empty { display: none; }
-  .status { display: grid; place-items: center; color: var(--text-2); }
+  /* the status slot keeps its width when a row has nothing in it, so the columns line up */
+  .status { display: grid; place-items: center; width: 18px; color: var(--text-2); }
+  .nostatus .status { display: none; }
   /* Like and ⋯ stay out of the way until the row is pointed at or chosen; a liked song keeps its heart. */
   .like, .more { opacity: 0; display: grid; place-items: center; }
   .like.on, .row:hover .like, .row:hover .more, .row.selected .like, .row.selected .more,

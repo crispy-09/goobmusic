@@ -18,6 +18,7 @@
   import Empty from './components/Empty.svelte'
   import SignIn from './panes/SignIn.svelte'
   import { music, player, startMusic, togglePanel } from './lib/music.svelte.js'
+  import { startDownloads } from './lib/downloads.svelte.js'
   import { nav, navigate, back, forward, openOverlay, views, sameRoute } from './lib/nav.svelte.js'
   import { settings, setSetting } from './lib/settings.svelte.js'
   import { followCover } from './lib/accent.js'
@@ -29,6 +30,7 @@
   const viewComponents = viewModule?.viewComponents ?? {}
 
   startMusic()
+  startDownloads()
   const mac = System.IsMac() || /Macintosh/.test(navigator.userAgent)
 
   const signedIn = $derived(music.account.signedIn)

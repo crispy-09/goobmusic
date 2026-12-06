@@ -23,7 +23,8 @@ export function forget(prefix) {
 
 // playlistsRev: bumped whenever the user's playlists change here (created, songs added), so the sidebar and pages
 // fetch again. albumSort: the Albums view's sort, kept for the session.
-export const libraryState = $state({ playlistsRev: 0, albumSort: 'alphabeticalByName' })
+// downloaded: the views' "Downloaded" filter, kept for the session.
+export const libraryState = $state({ playlistsRev: 0, albumSort: 'alphabeticalByName', downloaded: false })
 
 export function playlistsChanged() {
   forget('playlist')

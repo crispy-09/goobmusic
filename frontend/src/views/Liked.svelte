@@ -15,6 +15,10 @@
   import SongList from '../components/SongList.svelte'
   import Skeleton from '../components/Skeleton.svelte'
   import Empty from '../components/Empty.svelte'
+  import DownloadControl from '../components/DownloadControl.svelte'
+  import DownloadedFilter from '../components/DownloadedFilter.svelte'
+  import { offlineNow } from '../lib/downloads.svelte.js'
+  import { libraryState } from '../lib/library.svelte.js'
   import { cached, setLiked } from '../lib/library.svelte.js'
   import { keepScroll } from '../lib/scroll.js'
   import { playAll } from '../lib/menus.js'
@@ -26,9 +30,16 @@
   let error = $state('')
   let scrollers = $state({})
 
-  cached('liked', () => Music.Liked())
-    .then((v) => (liked = { albums: v?.albums ?? [], artists: v?.artists ?? [], songs: [...(v?.songs ?? [])] }))
-    .catch((e) => (error = errorText(e, "Couldn't load what you like.")))
+  // "Downloaded" (or the server unreachable): only the downloaded liked songs.
+  const showDownloaded = $derived(offlineNow() || libraryState.downloaded)
+  $effect(() => {
+    const d = showDownloaded
+    liked = null
+    error = ''
+    const p = d ? Music.DownloadedLiked() : cached('liked', () => Music.Liked())
+    p.then((v) => { if (d === showDownloaded) liked = { albums: v?.albums ?? [], artists: v?.artists ?? [], songs: [...(v?.songs ?? [])] } })
+      .catch((e) => { if (d === showDownloaded) error = errorText(e, "Couldn't load what you like.") })
+  })
 
   const songs = $derived(liked?.songs ?? [])
   const empty = $derived(liked && !songs.length && !liked.albums.length && !liked.artists.length)
@@ -56,6 +67,8 @@
         <Button size="sm" variant="primary" icon={Play} onclick={() => playAll(songs, false, null)}>Play</Button>
         <Button size="sm" icon={Shuffle} onclick={() => playAll(songs, true, null)}>Shuffle</Button>
       {/if}
+      {#if !showDownloaded}<DownloadControl kind="liked" disabled={!songs.length} />{/if}
+      <DownloadedFilter />
     {/snippet}
   </PaneHeader>
   {#if error}
@@ -63,7 +76,11 @@
   {:else if !liked}
     <div class="pad"><Skeleton kind="rows" count={10} /></div>
   {:else if empty}
-    <Empty icon={Heart} title="Nothing liked yet" text="Songs, albums and artists you like show up here. Like a song with the heart on its row." />
+    {#if showDownloaded}
+      <Empty icon={Heart} title="No liked songs downloaded" text="Download your liked songs with the download button above, and they play without the server." />
+    {:else}
+      <Empty icon={Heart} title="Nothing liked yet" text="Songs, albums and artists you like show up here. Like a song with the heart on its row." />
+    {/if}
   {:else}
     {#if liked.albums.length}
       <ShelfSection title="Albums" scroller={scrollers.albums}>

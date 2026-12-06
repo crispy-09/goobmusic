@@ -15,6 +15,14 @@ export const defaults = {
   lyrics: true, // show lyrics in Now Playing
   lyricsFollow: true, // keep the line being sung in view
   lyricsWords: true, // fill in each word as it is sung (when the lyrics have word timings)
+  // downloads for offline listening (Settings > Downloads; Go reads the same keys and defaults, downloads.go)
+  downloads: true, // the feature's switch
+  downloadFolder: '', // '' the Music folder
+  downloadFormat: 'original', // 'original' | 'mp3' | 'opus' | 'aac'
+  downloadBitrate: 192, // kbps, for a format other than the original
+  downloadLimit: 0, // GB the downloads may take; 0 no limit
+  downloadKeep: true, // new downloads follow the server's changes ("keep downloaded")
+  downloadPaused: false, // all downloads paused
   // the window
   panel: '', // the right panel beside the content: '' (closed) | 'queue' | 'lyrics'
   lastRoute: null, // the page shown when the window was last used (see lib/nav.svelte.js), reopened at start
