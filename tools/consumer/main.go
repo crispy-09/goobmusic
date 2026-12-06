@@ -7,9 +7,10 @@
 //	go build -o /tmp/consumer ./tools/consumer
 //	codesign --force --options runtime --identifier dev.goob.bar --entitlements <goob.entitlements> -s "$ID" /tmp/consumer
 //
-// Usage: consumer [-source dev.goob.music] [-watch 5s] [request.json ...]
+// Usage: consumer [-source dev.goob.music] [-watch 5s] [-levels] [request.json ...]
 // Each argument is one request (a JSON object; "-" reads one per line from stdin). With -watch it subscribes to
-// state, queue and lyrics first and prints the pushed events for that long after the requests.
+// state, queue and lyrics first and prints the pushed events for that long after the requests; -levels adds the
+// `levels` topic and prints each message as bars, how long ago its `at` was, and a count a second at the end.
 package main
 
 import (
@@ -28,6 +29,7 @@ func main() {
 	source := flag.String("source", "dev.goob.music", "the source's id")
 	watch := flag.Duration("watch", 0, "subscribe and print events for this long")
 	as := flag.String("as", "dev.goob.bar", "the consumer id sent in hello (must match the signing identifier)")
+	levels := flag.Bool("levels", false, "with -watch, also subscribe to levels")
 	flag.Parse()
 
 	folder, err := ms.RuntimeFolder()
@@ -45,7 +47,11 @@ func main() {
 	out.Encode(map[string]any{"welcome": w})
 
 	if *watch > 0 {
-		send(cl, out, map[string]any{"type": "subscribe", "topics": []string{"state", "queue", "lyrics"}})
+		topics := []string{"state", "queue", "lyrics"}
+		if *levels {
+			topics = append(topics, "levels")
+		}
+		send(cl, out, map[string]any{"type": "subscribe", "topics": topics})
 	}
 	var reqs []map[string]any
 	for _, a := range flag.Args() {
@@ -64,8 +70,27 @@ func main() {
 	}
 	if *watch > 0 {
 		end := time.After(*watch)
+		n, began := 0, time.Time{}
+		defer func() {
+			if *levels && n > 1 {
+				out.Encode(map[string]any{"levelsMessages": n, "perSecond": float64(n-1) / time.Since(began).Seconds()})
+			}
+		}()
 		for {
 			select {
+			case lv := <-cl.Levels():
+				if n == 0 {
+					began = time.Now()
+				}
+				n++
+				bars, peak := []rune{}, 0
+				for i, v := range lv.Bands {
+					bars = append(bars, []rune(" ▁▂▃▄▅▆▇█")[int(v*8+0.5)])
+					if v > lv.Bands[peak] {
+						peak = i
+					}
+				}
+				out.Encode(map[string]any{"type": "levels", "agoMs": time.Now().UnixMilli() - lv.At, "peak": peak, "bars": string(bars)})
 			case m := <-cl.Events():
 				m["_at"] = time.Now().UnixMilli()
 				out.Encode(m)
