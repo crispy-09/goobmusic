@@ -6,6 +6,10 @@ Things found while building GoobMusic that belong to other repos. Each says what
 
 - **`GoobProbeConsumer` only talks to the test source.** `Tools/Probe/main.swift`, `runConsumer`, uses `GoobRuntime.key("dev.goob.testsource")` and `Trust.peer(... among: ["dev.goob.testsource"])`, so it can't test another source. Instead GoobMusic has its own consumer, `tools/consumer` (Go, on GoobKit's `go/mediasource`), signed as `dev.goob.bar` with the App Group. Reusing `dev.goob.bar` for it works: GoobMusic accepted it while GoobBar's media plugin was connected as `dev.goob.bar` at the same time. A `--source <id>` option on the probe would make it usable for every source.
 
+## GoobKit UI
+
+- **`ProgressBar` has no still "how full" use without a value.** Leaving `value` out draws the moving "working" bar, so a usage line with no limit (GoobMusic's downloads: "2.1 GB used · 85 GB free") can't use it; GoobMusic shows plain text there instead (`views/Downloads.svelte`, `panes/Downloads.svelte`). A `quiet` or `static` option, or a separate meter component, would cover it.
+
 ## GoobKit template
 
 - **Copying the template overwrites the app's own `README.md`** (and would overwrite `CLAUDE.md`). `template/README.md`'s first step copies the whole folder; an app repo that already has its plan in `README.md` loses it. GoobMusic restored its README from git. The step could say to leave those two out (`rsync --exclude README.md --exclude CLAUDE.md`).

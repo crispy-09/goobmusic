@@ -10,3 +10,6 @@ frontend/bindings
 build/darwin/Assets.car
 # Written by the signing script (holds the Team ID read from the signing identity)
 build/darwin/goob.entitlements
+
+# a plain "go build" at the top writes this
+/goobmusic
