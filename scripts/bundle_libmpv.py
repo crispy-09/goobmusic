@@ -1,9 +1,9 @@
 #!/usr/bin/env python3
 """Copies libmpv and every library it needs from Homebrew into <app>/Contents/Frameworks and points the app at them.
 
-macOS's hardened runtime only loads libraries signed by the app's own team, so a signed GoobMusic can't use the
-Homebrew copy of libmpv in place (and a library-validation exception got the app killed at launch on macOS 27.2).
-The copies are re-signed with the team identity by sign-macos.sh afterwards.
+macOS's hardened runtime only loads libraries signed by the app's own team, so a signed GoobMusic can't load the
+Homebrew copy of libmpv in place (dyld: "different Team IDs"). Bundled and re-signed with the team identity (by
+sign-macos.sh), they load without a library-validation exception, and the app no longer depends on Homebrew.
 
     scripts/bundle_libmpv.py path/to/GoobMusic.app
 """
