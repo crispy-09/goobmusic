@@ -8,6 +8,7 @@ sign-macos.sh), they load without a library-validation exception, and the app no
     scripts/bundle_libmpv.py path/to/GoobMusic.app
 """
 import os
+import plistlib
 import shutil
 import subprocess
 import sys
@@ -45,8 +46,10 @@ def resolve(dep, owner):
 
 def main():
     app = sys.argv[1]
-    exe_dir = os.path.join(app, "Contents", "MacOS")
-    exe = os.path.join(exe_dir, os.listdir(exe_dir)[0])
+    with open(os.path.join(app, "Contents", "Info.plist"), "rb") as f:
+        exe = os.path.join(app, "Contents", "MacOS", plistlib.load(f)["CFBundleExecutable"])
+    if not os.path.isfile(exe):
+        sys.exit(f"no executable at {exe}")
     fw = os.path.join(app, "Contents", "Frameworks")
     os.makedirs(fw, exist_ok=True)
 
@@ -58,7 +61,11 @@ def main():
         real = resolve(dep, owner)
         if not real or real in names:
             continue
-        names[real] = os.path.basename(dep)
+        name = os.path.basename(dep)
+        if name in names.values():
+            other = next(r for r, n in names.items() if n == name)
+            sys.exit(f"two different libraries are both named {name}: {other} and {real}")
+        names[real] = name
         todo += [(d, real) for d in deps(real)[1:]]
 
     def rewrite(target, original_owner):
