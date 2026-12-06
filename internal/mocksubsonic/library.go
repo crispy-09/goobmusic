@@ -278,6 +278,12 @@ func buildLibrary() *library {
 	longList = append(longList, byID("tr-0002", "tr-0009", "tr-0260")...)
 	addPlaylist("Long Playlist", "The whole Gapless Suite plus a few others", longList)
 	addPlaylist("Empty Playlist", "", nil)
+	// a long list for scrolling: the whole library five times over
+	var huge []*song
+	for range 5 {
+		huge = append(huge, lib.songs...)
+	}
+	addPlaylist("Everything Five Times", "Every song in the library, five times over", huge)
 	return lib
 }
 

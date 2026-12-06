@@ -62,6 +62,8 @@ type Server struct {
 	artCache   map[string][]byte
 
 	handlers map[string]handlerFunc
+
+	plMu sync.RWMutex // guards lib.playlists, lib.playlistByID and their entries (playlists can be edited)
 }
 
 type apiError struct {
@@ -121,6 +123,11 @@ func New(dataDir string) (*Server, error) {
 		"getSong":                   s.getSong,
 		"getAlbumList2":             s.getAlbumList2,
 		"getPlaylists":              s.getPlaylists,
+		"createPlaylist":            s.createPlaylist,
+		"updatePlaylist":            s.updatePlaylist,
+		"getTopSongs":               s.getTopSongs,
+		"getArtistInfo2":            s.getArtistInfo2,
+		"getRandomSongs":            s.getRandomSongs,
 		"getPlaylist":               s.getPlaylist,
 		"getStarred2":               s.getStarred2,
 		"star":                      s.star,
@@ -644,6 +651,8 @@ func (s *Server) getAlbumList2(_ http.ResponseWriter, r *http.Request) (map[stri
 }
 
 func (s *Server) getPlaylists(http.ResponseWriter, *http.Request) (map[string]any, *apiError) {
+	s.plMu.RLock()
+	defer s.plMu.RUnlock()
 	out := []map[string]any{}
 	for _, p := range s.lib.playlists {
 		out = append(out, s.playlistJSON(p, false))
@@ -656,6 +665,8 @@ func (s *Server) getPlaylist(_ http.ResponseWriter, r *http.Request) (map[string
 	if e != nil {
 		return nil, e
 	}
+	s.plMu.RLock()
+	defer s.plMu.RUnlock()
 	p := s.lib.playlistByID[id]
 	if p == nil {
 		return nil, fail(errNotFound, "Playlist not found")
@@ -984,4 +995,140 @@ func (s *Server) scrobble(_ http.ResponseWriter, r *http.Request) (map[string]an
 		}
 	}
 	return map[string]any{}, nil
+}
+
+// songsFor looks up song ids; an unknown id is an error.
+func (s *Server) songsFor(ids []string) ([]*song, *apiError) {
+	out := make([]*song, 0, len(ids))
+	for _, id := range ids {
+		t := s.lib.songByID[id]
+		if t == nil {
+			return nil, fail(errNotFound, "Song not found")
+		}
+		out = append(out, t)
+	}
+	return out, nil
+}
+
+func (s *Server) createPlaylist(_ http.ResponseWriter, r *http.Request) (map[string]any, *apiError) {
+	name, e := required(r, "name")
+	if e != nil {
+		return nil, e
+	}
+	entries, e := s.songsFor(r.Form["songId"])
+	if e != nil {
+		return nil, e
+	}
+	s.plMu.Lock()
+	defer s.plMu.Unlock()
+	p := &playlist{ID: fmt.Sprintf("pl-%d", len(s.lib.playlists)+1), Name: name, Created: time.Now(), Entries: entries}
+	s.lib.playlists = append(s.lib.playlists, p)
+	s.lib.playlistByID[p.ID] = p
+	return map[string]any{"playlist": s.playlistJSON(p, true)}, nil
+}
+
+// updatePlaylist supports name, songIdToAdd and songIndexToRemove.
+func (s *Server) updatePlaylist(_ http.ResponseWriter, r *http.Request) (map[string]any, *apiError) {
+	id, e := required(r, "playlistId")
+	if e != nil {
+		return nil, e
+	}
+	add, e := s.songsFor(r.Form["songIdToAdd"])
+	if e != nil {
+		return nil, e
+	}
+	s.plMu.Lock()
+	defer s.plMu.Unlock()
+	p := s.lib.playlistByID[id]
+	if p == nil {
+		return nil, fail(errNotFound, "Playlist not found")
+	}
+	if n := r.Form.Get("name"); n != "" {
+		p.Name = n
+	}
+	var remove []int
+	for _, v := range r.Form["songIndexToRemove"] {
+		i, err := strconv.Atoi(v)
+		if err != nil || i < 0 || i >= len(p.Entries) {
+			return nil, fail(errGeneric, "bad songIndexToRemove")
+		}
+		remove = append(remove, i)
+	}
+	slices.Sort(remove)
+	for k := len(remove) - 1; k >= 0; k-- {
+		if k > 0 && remove[k] == remove[k-1] {
+			continue
+		}
+		p.Entries = slices.Delete(p.Entries, remove[k], remove[k]+1)
+	}
+	p.Entries = append(p.Entries, add...)
+	return map[string]any{}, nil
+}
+
+// getTopSongs: the artist's songs by play count, then album order.
+func (s *Server) getTopSongs(_ http.ResponseWriter, r *http.Request) (map[string]any, *apiError) {
+	name, e := required(r, "artist")
+	if e != nil {
+		return nil, e
+	}
+	count, e := intParam(r, "count", 50)
+	if e != nil {
+		return nil, e
+	}
+	var list []*song
+	for _, ar := range s.lib.artists {
+		if strings.EqualFold(ar.Name, name) {
+			for _, al := range ar.albums {
+				list = append(list, al.Songs...)
+			}
+		}
+	}
+	s.mu.Lock()
+	plays := map[string]int{}
+	for _, t := range list {
+		plays[t.ID] = s.playCount[t.ID]
+	}
+	s.mu.Unlock()
+	slices.SortStableFunc(list, func(a, b *song) int { return plays[b.ID] - plays[a.ID] })
+	out := []map[string]any{}
+	for _, t := range list[:min(count, len(list))] {
+		out = append(out, s.songJSON(t))
+	}
+	return map[string]any{"topSongs": map[string]any{"song": out}}, nil
+}
+
+// getArtistInfo2: every other artist counts as similar (up to count), plus a short biography.
+func (s *Server) getArtistInfo2(_ http.ResponseWriter, r *http.Request) (map[string]any, *apiError) {
+	id, e := required(r, "id")
+	if e != nil {
+		return nil, e
+	}
+	count, e := intParam(r, "count", 20)
+	if e != nil {
+		return nil, e
+	}
+	if s.lib.artistByID[id] == nil {
+		return nil, fail(errNotFound, "Artist not found")
+	}
+	sim := []map[string]any{}
+	for _, a := range s.lib.artists {
+		if a.ID != id && len(sim) < count {
+			sim = append(sim, s.artistJSON(a, false))
+		}
+	}
+	return map[string]any{"artistInfo2": map[string]any{"biography": "A made-up artist of the mock library.", "similarArtist": sim}}, nil
+}
+
+// getRandomSongs: size songs in random order.
+func (s *Server) getRandomSongs(_ http.ResponseWriter, r *http.Request) (map[string]any, *apiError) {
+	size, e := intParam(r, "size", 10)
+	if e != nil {
+		return nil, e
+	}
+	size = min(size, 500, len(s.lib.songs))
+	out := []map[string]any{}
+	for _, i := range rand.Perm(len(s.lib.songs))[:size] {
+		out = append(out, s.songJSON(s.lib.songs[i]))
+	}
+	return map[string]any{"randomSongs": map[string]any{"song": out}}, nil
 }

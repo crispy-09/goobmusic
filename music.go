@@ -150,6 +150,111 @@ func (m *Music) Search(query string) (subsonic.SearchResult, error) {
 	return cl.Search(c, query, 50, 24, 12, 0)
 }
 
+// AlbumList is one page of albums of a kind (newest, recent, frequent, random, starred, alphabeticalByName, ...),
+// for Home's shelves and their "Show all" pages.
+func (m *Music) AlbumList(kind string, size, offset int) ([]subsonic.Album, error) {
+	cl, err := m.client()
+	if err != nil {
+		return nil, err
+	}
+	c, cancel := ctx()
+	defer cancel()
+	return cl.AlbumList(c, kind, max(1, min(size, 500)), max(0, offset))
+}
+
+// RandomSongs is a random pick of songs.
+func (m *Music) RandomSongs(size int) ([]subsonic.Song, error) {
+	cl, err := m.client()
+	if err != nil {
+		return nil, err
+	}
+	c, cancel := ctx()
+	defer cancel()
+	return cl.RandomSongs(c, max(1, min(size, 500)))
+}
+
+// Songs is one page of every song in the library (count at most 500).
+func (m *Music) Songs(offset, count int) ([]subsonic.Song, error) {
+	cl, err := m.client()
+	if err != nil {
+		return nil, err
+	}
+	c, cancel := ctx()
+	defer cancel()
+	return cl.Songs(c, max(0, offset), max(1, min(count, 500)))
+}
+
+// ArtistExtras is what an artist page shows besides the albums; each part is empty when the server has none.
+type ArtistExtras struct {
+	TopSongs []subsonic.Song   `json:"topSongs"`
+	Similar  []subsonic.Artist `json:"similar"`
+}
+
+// ArtistExtras asks for the artist's top songs and similar artists. A server without either call gives empty
+// lists, not an error.
+func (m *Music) ArtistExtras(id, name string) (ArtistExtras, error) {
+	cl, err := m.client()
+	if err != nil {
+		return ArtistExtras{}, err
+	}
+	c, cancel := ctx()
+	defer cancel()
+	var x ArtistExtras
+	var wg sync.WaitGroup
+	wg.Go(func() { x.TopSongs, _ = cl.TopSongs(c, name, 10) })
+	wg.Go(func() { x.Similar, _ = cl.SimilarArtists(c, id, 12) })
+	wg.Wait()
+	if x.TopSongs == nil {
+		x.TopSongs = []subsonic.Song{}
+	}
+	if x.Similar == nil {
+		x.Similar = []subsonic.Artist{}
+	}
+	return x, nil
+}
+
+// SearchSongs is a further page of songs for a search (the results page's "more").
+func (m *Music) SearchSongs(query string, offset int) ([]subsonic.Song, error) {
+	cl, err := m.client()
+	if err != nil {
+		return nil, err
+	}
+	query = strings.TrimSpace(query)
+	if query == "" {
+		return nil, nil
+	}
+	c, cancel := ctx()
+	defer cancel()
+	r, err := cl.Search(c, query, 100, 0, 0, max(0, offset))
+	return r.Songs, err
+}
+
+// AddToPlaylist appends songs to one of the user's playlists.
+func (m *Music) AddToPlaylist(playlistID string, songIDs []string) error {
+	cl, err := m.client()
+	if err != nil {
+		return err
+	}
+	c, cancel := ctx()
+	defer cancel()
+	return cl.AddToPlaylist(c, playlistID, songIDs...)
+}
+
+// CreatePlaylist makes a new playlist holding the given songs.
+func (m *Music) CreatePlaylist(name string, songIDs []string) (subsonic.Playlist, error) {
+	cl, err := m.client()
+	if err != nil {
+		return subsonic.Playlist{}, err
+	}
+	name = strings.TrimSpace(name)
+	if name == "" {
+		return subsonic.Playlist{}, errors.New("A playlist needs a name")
+	}
+	c, cancel := ctx()
+	defer cancel()
+	return cl.CreatePlaylist(c, name, songIDs...)
+}
+
 // SetLiked stars or unstars a song.
 func (m *Music) SetLiked(songID string, on bool) error {
 	cl, err := m.client()

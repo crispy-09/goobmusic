@@ -384,7 +384,7 @@ func TestSearch3(t *testing.T) {
 
 func TestPlaylists(t *testing.T) {
 	pls := objs(obj(ok(t, "getPlaylists")["playlists"])["playlist"])
-	if len(pls) != 3 {
+	if len(pls) != 4 {
 		t.Fatalf("playlists: %d", len(pls))
 	}
 	mix := obj(ok(t, "getPlaylist", "id", "pl-1")["playlist"])
@@ -767,4 +767,32 @@ func TestUnknownEndpoint(t *testing.T) {
 // sawPos recovers a frame's position modulo 4410 from the sawtooth sample.
 func sawPos(v int16) int {
 	return int(math.Round((float64(v)/32767/0.2 + 1) * 4410 / 2))
+}
+
+func TestHomeAndArtistExtras(t *testing.T) {
+	top := objs(obj(ok(t, "getTopSongs", "artist", "The Fixtures", "count", "3")["topSongs"])["song"])
+	if len(top) == 0 || len(top) > 3 {
+		t.Errorf("top songs: %d", len(top))
+	}
+	info := obj(ok(t, "getArtistInfo2", "id", "ar-1", "count", "2")["artistInfo2"])
+	if sim := objs(info["similarArtist"]); len(sim) != 2 || sim[0]["id"] == "ar-1" {
+		t.Errorf("similar: %v", sim)
+	}
+	if r := objs(obj(ok(t, "getRandomSongs", "size", "7")["randomSongs"])["song"]); len(r) != 7 {
+		t.Errorf("random: %d", len(r))
+	}
+	huge := obj(ok(t, "getPlaylist", "id", "pl-4")["playlist"])
+	if n := len(arr(huge["entry"])); n < 1000 {
+		t.Errorf("huge playlist: %d", n)
+	}
+}
+
+func TestPlaylistEdits(t *testing.T) {
+	p := obj(ok(t, "createPlaylist", "name", "Made Here", "songId", "tr-0001", "songId", "tr-0002")["playlist"])
+	id := p["id"].(string)
+	ok(t, "updatePlaylist", "playlistId", id, "songIdToAdd", "tr-0003", "songIndexToRemove", "0")
+	got := objs(obj(ok(t, "getPlaylist", "id", id)["playlist"])["entry"])
+	if len(got) != 2 || got[0]["id"] != "tr-0002" || got[1]["id"] != "tr-0003" {
+		t.Errorf("after edit: %v", got)
+	}
 }

@@ -9,6 +9,8 @@ import (
 	"os"
 	"runtime"
 	"slices"
+	"sync"
+	"time"
 
 	"goobmusic/internal/core"
 
@@ -29,7 +31,15 @@ var assets embed.FS
 func main() {
 	startHidden := slices.Contains(os.Args[1:], "--hidden") // used by autostart: start in the tray
 
-	settings, err := NewSettings(appSettings)
+	// GOOBMUSIC_INSTANCE=dev runs a development copy beside an installed one: its own single-instance key and
+	// settings folder, a different window title, and never a media source (the installed copy keeps that role).
+	title, uniqueID, folder := appName, appID, appSettings
+	dev := os.Getenv("GOOBMUSIC_INSTANCE") == "dev"
+	if dev {
+		title, uniqueID, folder = appName+" (development)", appID+".development", appSettings+" Development"
+	}
+
+	settings, err := NewSettings(folder)
 	if err != nil {
 		log.Fatal(err)
 	}
@@ -52,7 +62,7 @@ func main() {
 	if err != nil {
 		log.Fatal(err)
 	}
-	if settings.Bool("shareNowPlaying", true) {
+	if settings.Bool("shareNowPlaying", true) && !dev {
 		music.StartSource(core.SourceOptions{}) // a problem is shown in the settings
 	}
 	settings.OnChange = func(key string, value any) {
@@ -67,6 +77,9 @@ func main() {
 		case "scrobble":
 			music.SetScrobble(on)
 		case "shareNowPlaying":
+			if dev {
+				return
+			}
 			if on {
 				music.StartSource(core.SourceOptions{})
 			} else {
@@ -91,7 +104,7 @@ func main() {
 			ApplicationShouldTerminateAfterLastWindowClosed: false,
 		},
 		SingleInstance: &application.SingleInstanceOptions{
-			UniqueID: appID,
+			UniqueID: uniqueID,
 			// Opening the app again brings its window forward instead of starting a second copy.
 			OnSecondInstanceLaunch: func(application.SecondInstanceData) { showMain(mainWindow) },
 		},
@@ -100,10 +113,10 @@ func main() {
 
 	mainWindow = app.Window.NewWithOptions(application.WebviewWindowOptions{
 		Name:      "main",
-		Title:     appName,
-		Width:     1040,
-		Height:    680,
-		MinWidth:  760,
+		Title:     title,
+		Width:     int(settings.Float("windowWidth", 1180)),
+		Height:    int(settings.Float("windowHeight", 760)),
+		MinWidth:  560,
 		MinHeight: 480,
 		Hidden:    startHidden,
 		URL:       "/",
@@ -115,6 +128,7 @@ func main() {
 		},
 	})
 	tray := setupTray(app, mainWindow, settings)
+	rememberSize(mainWindow, settings)
 
 	// Closing the window hides it while the tray icon is shown (the app keeps running there); without the icon,
 	// closing the window quits.
@@ -130,6 +144,30 @@ func main() {
 	if err := app.Run(); err != nil {
 		log.Fatal(err)
 	}
+}
+
+// rememberSize keeps the window's size in the settings (windowWidth, windowHeight), written a moment after the
+// last resize, so the next start opens at the same size.
+func rememberSize(w *application.WebviewWindow, settings *Settings) {
+	var mu sync.Mutex
+	var t *time.Timer
+	w.OnWindowEvent(events.Common.WindowDidResize, func(*application.WindowEvent) {
+		mu.Lock()
+		defer mu.Unlock()
+		if t != nil {
+			t.Stop()
+		}
+		t = time.AfterFunc(600*time.Millisecond, func() {
+			if w.IsMaximised() || w.IsFullscreen() || w.IsMinimised() {
+				return
+			}
+			width, height := w.Size()
+			if width > 0 && height > 0 {
+				settings.Set("windowWidth", float64(width), "go")
+				settings.Set("windowHeight", float64(height), "go")
+			}
+		})
+	})
 }
 
 // showMain brings the main window forward from wherever it is (hidden, minimised, behind other windows).

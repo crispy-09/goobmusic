@@ -16,6 +16,7 @@ import (
 	"io"
 	"net/http"
 	"net/url"
+	"slices"
 	"strconv"
 	"strings"
 	"sync"
@@ -591,4 +592,71 @@ func (c *Client) Cover(ctx context.Context, id string, size int) ([]byte, string
 		ct = http.DetectContentType(data)
 	}
 	return data, ct, nil
+}
+
+// TopSongs is an artist's most played songs as the server ranks them (getTopSongs takes the artist's name).
+// Servers without play data (or without the call) give an empty list.
+func (c *Client) TopSongs(ctx context.Context, artist string, count int) ([]Song, error) {
+	var r struct {
+		Top struct {
+			Song []rawSong `json:"song"`
+		} `json:"topSongs"`
+	}
+	if err := c.call(ctx, "getTopSongs", url.Values{"artist": {artist}, "count": {strconv.Itoa(count)}}, &r); err != nil {
+		return nil, err
+	}
+	return songs(r.Top.Song), nil
+}
+
+// SimilarArtists lists artists the server calls similar (getArtistInfo2), only those in the library.
+func (c *Client) SimilarArtists(ctx context.Context, id string, count int) ([]Artist, error) {
+	var r struct {
+		Info struct {
+			Similar []rawArtist `json:"similarArtist"`
+		} `json:"artistInfo2"`
+	}
+	q := url.Values{"id": {id}, "count": {strconv.Itoa(count)}, "includeNotPresent": {"false"}}
+	if err := c.call(ctx, "getArtistInfo2", q, &r); err != nil {
+		return nil, err
+	}
+	out := artists(r.Info.Similar)
+	// some servers list artists that aren't in the library even when asked not to; they have no id
+	return slices.DeleteFunc(out, func(a Artist) bool { return a.ID == "" }), nil
+}
+
+// RandomSongs is a random pick of songs.
+func (c *Client) RandomSongs(ctx context.Context, size int) ([]Song, error) {
+	var r struct {
+		R struct {
+			Song []rawSong `json:"song"`
+		} `json:"randomSongs"`
+	}
+	if err := c.call(ctx, "getRandomSongs", url.Values{"size": {strconv.Itoa(size)}}, &r); err != nil {
+		return nil, err
+	}
+	return songs(r.R.Song), nil
+}
+
+// Songs is one page of every song in the library: search3 with an empty query, which Navidrome and the
+// OpenSubsonic servers answer with everything (in their own order).
+func (c *Client) Songs(ctx context.Context, offset, count int) ([]Song, error) {
+	r, err := c.Search(ctx, `""`, count, 0, 0, offset)
+	return r.Songs, err
+}
+
+// AddToPlaylist appends songs to a playlist.
+func (c *Client) AddToPlaylist(ctx context.Context, playlistID string, songIDs ...string) error {
+	return c.call(ctx, "updatePlaylist", url.Values{"playlistId": {playlistID}, "songIdToAdd": songIDs}, nil)
+}
+
+// CreatePlaylist makes a playlist with the given songs and returns it.
+func (c *Client) CreatePlaylist(ctx context.Context, name string, songIDs ...string) (Playlist, error) {
+	var r struct {
+		Playlist Playlist `json:"playlist"`
+	}
+	if err := c.call(ctx, "createPlaylist", url.Values{"name": {name}, "songId": songIDs}, &r); err != nil {
+		return Playlist{}, err
+	}
+	r.Playlist.Name = txt(r.Playlist.Name)
+	return r.Playlist, nil
 }
