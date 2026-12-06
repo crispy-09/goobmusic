@@ -161,7 +161,7 @@ func (h handler) Command(ctx context.Context, cmd ms.Command) (map[string]any, e
 		if c.opts.ShowWindow == nil {
 			return nil, ms.Errorf(ms.CodeUnsupported, "Not supported")
 		}
-		c.opts.ShowWindow()
+		c.opts.ShowWindow(cmd.Toggle)
 	case "playItems":
 		r, err := c.PlayItems(ctx, *cmd.PlayItems)
 		if err != nil {

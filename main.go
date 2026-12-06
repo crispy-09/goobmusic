@@ -103,11 +103,11 @@ func main() {
 		downloads.Pause("", true)
 	}
 	// a consumer's `show` (GoobBar's Library button): set once the window exists
-	var showWindow func()
+	var showWindow func(toggle bool)
 	music, err := core.New(core.Options{
-		ShowWindow: func() {
+		ShowWindow: func(toggle bool) {
 			if showWindow != nil {
-				showWindow()
+				showWindow(toggle)
 			}
 		},
 		// GOOBMUSIC_AO picks mpv's audio output for development runs ("null": no sound at all)
@@ -217,8 +217,14 @@ func main() {
 			InvisibleTitleBarHeight: 52,
 		},
 	})
-	showWindow = func() { showMain(mainWindow) }
 	tray := setupTray(app, mainWindow, settings)
+	showWindow = func(toggle bool) {
+		if toggle {
+			toggleMain(mainWindow, tray.Visible)
+		} else {
+			showMain(mainWindow)
+		}
+	}
 	rememberSize(mainWindow, settings)
 
 	// Closing the window hides it while the tray icon is shown (the app keeps running there); without the icon,
@@ -273,6 +279,31 @@ func showMain(w *application.WebviewWindow) {
 		w.Show().Focus()
 		if runtime.GOOS == "darwin" {
 			application.Get().Show() // also activates the app, so the window comes to the front
+		}
+	})
+}
+
+// toggleMain is `show` with `toggle` (GoobBar's Library button pressed again): a window that is in front (shown,
+// not minimised, the key window of the active app) goes away, otherwise it comes to the front as showMain does.
+// Going away is hiding the app on macOS (as ⌘H: the Dock icon, the tray and the next `show` bring it back); elsewhere
+// the window hides as its close button does while the tray icon is shown, or is minimised without the icon (closing
+// would quit).
+func toggleMain(w *application.WebviewWindow, trayVisible func() bool) {
+	if w == nil {
+		return
+	}
+	application.InvokeAsync(func() {
+		if !w.IsVisible() || w.IsMinimised() || !w.IsFocused() {
+			showMain(w)
+			return
+		}
+		switch {
+		case runtime.GOOS == "darwin":
+			application.Get().Hide()
+		case trayVisible():
+			w.Hide()
+		default:
+			w.Minimise()
 		}
 	})
 }

@@ -48,9 +48,10 @@ type Options struct {
 	DownloadsOff bool
 	// LevelsOff: the user's switch "Send sound levels to visualisers" is off (the analysis never runs)
 	LevelsOff bool
-	// ShowWindow brings the app's window to the front (a consumer's `show`: GoobBar's Library button). nil: there
-	// is no window, and the source doesn't offer `show`.
-	ShowWindow func()
+	// ShowWindow brings the app's window to the front (a consumer's `show`: GoobBar's Library button); with
+	// toggle (`show` with `toggle: true`) it hides the window instead when it is already in front. nil: there is
+	// no window, and the source doesn't offer `show`.
+	ShowWindow func(toggle bool)
 	Logf       func(format string, args ...any)
 }
 

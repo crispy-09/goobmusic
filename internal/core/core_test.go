@@ -486,8 +486,8 @@ func TestShow(t *testing.T) {
 	if err := f.src.Show(context.Background()); !errors.As(err, &e) || e.Code != ms.CodeUnsupported {
 		t.Errorf("show without a window: %v", err)
 	}
-	shown := make(chan struct{}, 1)
-	c, err := New(Options{AudioOutput: "null", Seed: 3, ShowWindow: func() { shown <- struct{}{} }})
+	shown := make(chan bool, 1)
+	c, err := New(Options{AudioOutput: "null", Seed: 3, ShowWindow: func(toggle bool) { shown <- toggle }})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -510,8 +510,23 @@ func TestShow(t *testing.T) {
 		t.Fatal(err)
 	}
 	select {
-	case <-shown:
+	case toggle := <-shown:
+		if toggle {
+			t.Error("show without toggle arrived as a toggle")
+		}
 	default:
 		t.Error("ShowWindow wasn't called")
+	}
+	// the Library button: show with toggle
+	if err := cl.ToggleShow(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+	select {
+	case toggle := <-shown:
+		if !toggle {
+			t.Error("toggle wasn't passed on")
+		}
+	default:
+		t.Error("ShowWindow wasn't called for the toggle")
 	}
 }
