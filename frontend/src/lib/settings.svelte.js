@@ -18,7 +18,7 @@ export const defaults = {
   lyricsWords: true, // fill in each word as it is sung (when the lyrics have word timings)
   // downloads for offline listening (Settings > Downloads; Go reads the same keys and defaults, downloads.go)
   downloads: true, // the feature's switch
-  downloadFolder: '', // '' the Music folder
+  downloadFolder: '', // '' the hidden default (~/.goobmusic)
   downloadFormat: 'original', // 'original' | 'mp3' | 'opus' | 'aac'
   downloadBitrate: 192, // kbps, for a format other than the original
   downloadLimit: 0, // GB the downloads may take; 0 no limit

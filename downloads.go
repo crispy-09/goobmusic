@@ -19,13 +19,14 @@ import (
 // "music:changed": "offline" when the downloaded songs changed, "downloads" when progress moved, "connection"
 // when the server's reach changed.
 
-// defaultDownloadFolder is where downloads go until the user picks a folder: the user's Music folder.
+// defaultDownloadFolder is where downloads go until the user picks a folder: a hidden folder in the user's home
+// (~/.goobmusic), so the files don't show up in the Music folder or in other players' libraries.
 func defaultDownloadFolder(appFolder string) string {
 	home, err := os.UserHomeDir()
 	if err != nil {
 		return ""
 	}
-	return filepath.Join(home, "Music", appFolder)
+	return filepath.Join(home, "."+strings.ToLower(appFolder))
 }
 
 // downloadSettings reads the settings for the downloads.

@@ -22,7 +22,7 @@
       label="Show"
       value={settings.panel}
       onchange={(v) => setPanel(v)}
-      options={[{ value: 'queue', label: 'Queue' }, { value: 'lyrics', label: 'Lyrics' }]}
+      options={[{ value: 'lyrics', label: 'Lyrics' }, { value: 'queue', label: 'Queue' }]}
     />
     <span class="grow"></span>
     <IconButton icon={X} label="Close" size="sm" onclick={() => setPanel('')} />

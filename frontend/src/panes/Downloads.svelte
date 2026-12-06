@@ -55,7 +55,7 @@ much is used), whether new downloads follow the server, and checking or removing
       <SettingsRow title="Size limit" description="Downloads stop before they would take more. At least 1 GB is always left free on the disk.">
         <Picker options={limits} value={settings.downloadLimit ?? 0} onchange={(v) => setSetting('downloadLimit', v)} />
       </SettingsRow>
-      <SettingsRow title="Folder" description={st.folder || 'Your Music folder'}>
+      <SettingsRow title="Folder" description={st.folder || 'A hidden folder in your home folder'}>
         <Button size="sm" disabled={st.moving} onclick={() => downloads.chooseFolder()}>{st.moving ? 'Moving…' : 'Choose…'}</Button>
       </SettingsRow>
     </SettingsGroup>
