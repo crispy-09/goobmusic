@@ -5,6 +5,7 @@ package core
 import (
 	"context"
 	"encoding/base64"
+	"errors"
 	"fmt"
 	"math"
 	"net/http/httptest"
@@ -475,5 +476,42 @@ func TestPositionAccuracy(t *testing.T) {
 	t.Logf("worst difference between the consumer's clock and mpv's over 9 s: %.1f ms", worst*1000)
 	if worst > 0.05 {
 		t.Errorf("clock off by %.3f s", worst)
+	}
+}
+
+// `show`: offered only when the app has a window to bring forward, and it reaches Options.ShowWindow.
+func TestShow(t *testing.T) {
+	f := setup(t)
+	var e *ms.Error
+	if err := f.src.Show(context.Background()); !errors.As(err, &e) || e.Code != ms.CodeUnsupported {
+		t.Errorf("show without a window: %v", err)
+	}
+	shown := make(chan struct{}, 1)
+	c, err := New(Options{AudioOutput: "null", Seed: 3, ShowWindow: func() { shown <- struct{}{} }})
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(c.Close)
+	dir, _ := os.MkdirTemp("/tmp", "gm")
+	os.Chmod(dir, 0o700)
+	t.Cleanup(func() { os.RemoveAll(dir) })
+	if err := c.StartSource(SourceOptions{Folder: dir, Checker: ms.SameUserOnly()}); err != nil {
+		t.Fatal(err)
+	}
+	cl, w, err := ms.Dial(context.Background(), dir, SourceID, ms.SameUserOnly(), nil, ms.ConsumerInfo{ID: "dev.goob.bar", Name: "GoobBar"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { cl.Close() })
+	if !w.Has(ms.CapShow) {
+		t.Fatalf("capabilities: %v", w.Capabilities)
+	}
+	if err := cl.Show(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+	select {
+	case <-shown:
+	default:
+		t.Error("ShowWindow wasn't called")
 	}
 }

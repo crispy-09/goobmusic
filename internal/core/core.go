@@ -48,7 +48,10 @@ type Options struct {
 	DownloadsOff bool
 	// LevelsOff: the user's switch "Send sound levels to visualisers" is off (the analysis never runs)
 	LevelsOff bool
-	Logf      func(format string, args ...any)
+	// ShowWindow brings the app's window to the front (a consumer's `show`: GoobBar's Library button). nil: there
+	// is no window, and the source doesn't offer `show`.
+	ShowWindow func()
+	Logf       func(format string, args ...any)
 }
 
 // Keychain is where the login is kept.

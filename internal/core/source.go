@@ -22,7 +22,8 @@ import (
 	"goobmusic/internal/subsonic"
 )
 
-// Capabilities are everything the core can do (sound levels where the player can measure them).
+// Capabilities are everything the core can do (sound levels where the player can measure them); `show` is added
+// when the app has a window to bring forward (Options.ShowWindow).
 var Capabilities = func() []string {
 	caps := []string{ms.CapPlay, ms.CapPause, ms.CapNext, ms.CapPrevious, ms.CapSeek, ms.CapQueue, ms.CapLyrics,
 		ms.CapArtwork, ms.CapPlayItems, ms.CapShuffle, ms.CapRepeat, ms.CapVolume, ms.CapRate, ms.CapLike, ms.CapQueueEdit}
@@ -52,7 +53,11 @@ func (c *Core) StartSource(o SourceOptions) error {
 		return nil
 	}
 	c.mu.Unlock()
-	src, err := ms.Serve(ms.Config{ID: SourceID, Name: "GoobMusic", Kind: ms.KindLibrary, Capabilities: Capabilities,
+	caps := Capabilities
+	if c.opts.ShowWindow != nil {
+		caps = append(append([]string{}, caps...), ms.CapShow)
+	}
+	src, err := ms.Serve(ms.Config{ID: SourceID, Name: "GoobMusic", Kind: ms.KindLibrary, Capabilities: caps,
 		Handler: handler{c}, Folder: o.Folder, Checker: o.Checker, Consumers: o.Consumers, Logf: c.opts.Logf,
 		LevelsListening: c.levelsListening,
 		ConsumersChanged: func(list []ms.ConsumerInfo) {
@@ -152,6 +157,11 @@ func (h handler) Command(ctx context.Context, cmd ms.Command) (map[string]any, e
 		return nil, c.editQueueItem(cmd.Index, cmd.ItemID, c.RemoveItem, -1)
 	case "clearQueue":
 		c.ClearUpcoming()
+	case "show":
+		if c.opts.ShowWindow == nil {
+			return nil, ms.Errorf(ms.CodeUnsupported, "Not supported")
+		}
+		c.opts.ShowWindow()
 	case "playItems":
 		r, err := c.PlayItems(ctx, *cmd.PlayItems)
 		if err != nil {

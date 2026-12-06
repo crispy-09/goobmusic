@@ -102,7 +102,14 @@ func main() {
 	if settings.Bool("downloadPaused", false) {
 		downloads.Pause("", true)
 	}
+	// a consumer's `show` (GoobBar's Library button): set once the window exists
+	var showWindow func()
 	music, err := core.New(core.Options{
+		ShowWindow: func() {
+			if showWindow != nil {
+				showWindow()
+			}
+		},
 		// GOOBMUSIC_AO picks mpv's audio output for development runs ("null": no sound at all)
 		AudioOutput: os.Getenv("GOOBMUSIC_AO"),
 		Volume:      settings.Float("volume", 0.8),
@@ -210,6 +217,7 @@ func main() {
 			InvisibleTitleBarHeight: 52,
 		},
 	})
+	showWindow = func() { showMain(mainWindow) }
 	tray := setupTray(app, mainWindow, settings)
 	rememberSize(mainWindow, settings)
 
