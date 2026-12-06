@@ -1,0 +1,639 @@
+package offline
+
+import (
+	"context"
+	"crypto/sha256"
+	"encoding/hex"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"hash"
+	"io"
+	"net/http"
+	"os"
+	"path/filepath"
+	"strconv"
+	"strings"
+	"time"
+
+	"goobmusic/internal/subsonic"
+)
+
+var (
+	errNoRoom   = errors.New("no room")
+	errNoDisk   = errors.New("disk full")
+	errShort    = errors.New("the server sent less than it said")
+	errStopped  = errors.New("stopped")
+	errNoFolder = errors.New("the folder can't be written")
+)
+
+const maxTries = 4
+
+// retryBase is the wait before trying a failed song again (times the attempts squared).
+var retryBase = 5 * time.Second
+
+// scheduler starts downloads while there is room for more workers, something to fetch, the server answers, the
+// user hasn't paused and the limit allows it.
+func (m *Manager) scheduler() {
+	defer m.wg.Done()
+	tick := time.NewTicker(10 * time.Second)
+	defer tick.Stop()
+	for {
+		m.fill()
+		select {
+		case <-m.quit:
+			return
+		case <-m.wake:
+		case <-tick.C:
+		}
+	}
+}
+
+func (m *Manager) fill() {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	if m.ix == nil || m.moving {
+		return
+	}
+	if !m.o.Online() {
+		if m.problem == "" {
+			m.problem = "offline"
+			m.changed("downloads")
+		}
+		return
+	}
+	if m.problem == "offline" {
+		m.problem = ""
+		m.changed("downloads")
+	}
+	if (m.problem == "limit" || m.problem == "disk" || m.problem == "folder" || m.problem == "move") && time.Since(m.problemAt) > time.Minute {
+		m.problem = "" // try again now and then: room may have been made outside the app
+	}
+	if m.paused || m.problem != "" {
+		return
+	}
+	for len(m.active) < m.o.Workers {
+		id := m.nextLocked()
+		if id == "" {
+			return
+		}
+		ctx, cancel := context.WithCancel(context.Background())
+		j := &job{id: id, cancel: cancel, gen: m.gen, started: time.Now()}
+		m.active[id] = j
+		m.wg.Add(1)
+		go m.run(ctx, j)
+	}
+}
+
+// nextLocked picks the next song to fetch: collections in the order they were added, songs in their order.
+func (m *Manager) nextLocked() string {
+	now := time.Now()
+	for _, k := range m.ix.Order {
+		c := m.ix.Collections[k]
+		if c == nil || c.Paused {
+			continue
+		}
+		for _, id := range c.SongIDs {
+			s := m.ix.Songs[id]
+			if s == nil || (s.File != "" && !s.Stale) || m.active[id] != nil || m.failed[id] != "" {
+				continue
+			}
+			if t, ok := m.retryAt[id]; ok && now.Before(t) {
+				continue
+			}
+			return id
+		}
+	}
+	return ""
+}
+
+// wantedNowLocked: some collection that isn't paused holds the song (and downloads aren't paused).
+func (m *Manager) wantedNowLocked(id string) bool {
+	if m.paused || m.ix == nil {
+		return false
+	}
+	for _, c := range m.ix.Collections {
+		if !c.Paused && contains(c.SongIDs, id) {
+			return true
+		}
+	}
+	return false
+}
+
+func contains(list []string, id string) bool {
+	for _, x := range list {
+		if x == id {
+			return true
+		}
+	}
+	return false
+}
+
+func (m *Manager) run(ctx context.Context, j *job) {
+	defer m.wg.Done()
+	err := m.fetchSong(ctx, j)
+	m.mu.Lock()
+	delete(m.active, j.id)
+	stale := j.gen != m.gen
+	if !stale && m.ix != nil {
+		switch {
+		case err == nil:
+			delete(m.tries, j.id)
+			delete(m.retryAt, j.id)
+		case j.paused || j.removed || errors.Is(err, errStopped):
+		case errors.Is(err, errNoRoom):
+			m.problem, m.problemAt = "limit", time.Now()
+		case errors.Is(err, errNoDisk):
+			m.problem, m.problemAt = "disk", time.Now()
+		case errors.Is(err, errNoFolder):
+			m.problem, m.problemAt = "folder", time.Now()
+		case subsonic.IsUnreachable(err):
+			m.problem = "offline"
+		case subsonic.IsNotFound(err):
+			m.failed[j.id] = "The server no longer has this song"
+		default:
+			m.tries[j.id]++
+			m.o.Logf("offline: a download failed (%d): %v", m.tries[j.id], err)
+			if m.tries[j.id] >= maxTries {
+				m.failed[j.id] = "Couldn't download this song"
+				delete(m.tries, j.id)
+			} else {
+				m.retryAt[j.id] = time.Now().Add(time.Duration(m.tries[j.id]*m.tries[j.id]) * retryBase)
+			}
+		}
+	}
+	m.mu.Unlock()
+	if err == nil {
+		m.changed("offline")
+	}
+	m.changed("downloads")
+	m.kick()
+}
+
+func formatExt(format string) string {
+	switch format {
+	case "aac":
+		return "m4a"
+	case "vorbis":
+		return "ogg"
+	}
+	return format
+}
+
+// fetchSong downloads one song into a .part file (resuming one left by a pause, a lost connection or a crash, if
+// it is of the same file), checks its length, and renames it into place. Then its cover and lyrics are kept too.
+func (m *Manager) fetchSong(ctx context.Context, j *job) error {
+	cl := m.o.Client()
+	m.mu.Lock()
+	if cl == nil || m.ix == nil {
+		m.mu.Unlock()
+		return errStopped
+	}
+	s := m.ix.Songs[j.id]
+	if s == nil {
+		m.mu.Unlock()
+		return errStopped
+	}
+	meta := s.Meta
+	format, kbps := m.set.Format, m.set.Bitrate
+	if format == "" || format == "raw" {
+		format, kbps = "", 0
+	}
+	fmtKey := ""
+	ext := strings.ToLower(meta.Suffix)
+	if format != "" {
+		fmtKey = format + "@" + strconv.Itoa(kbps)
+		ext = formatExt(format)
+	}
+	if ext == "" || !safeID.MatchString(ext) {
+		ext = "audio"
+	}
+	dir, limit := m.dir, m.set.Limit
+	final := songPath(j.id, ext)
+	part := filepath.Join(dir, final+".part")
+	partTag := s.PartTag
+	if s.PartFormat != fmtKey {
+		os.Remove(part)
+		partTag = ""
+	}
+	expected := meta.Size
+	if format != "" || expected <= 0 {
+		rate := kbps
+		if rate <= 0 {
+			rate = max(meta.BitRate, 320)
+		}
+		expected = int64(meta.Duration*float64(rate)*125*1.05) + 64<<10
+	}
+	var from int64
+	if fi, err := os.Stat(part); err == nil {
+		from = fi.Size()
+	}
+	if err := m.roomLocked(j, max(0, expected-from), limit); err != nil {
+		m.mu.Unlock()
+		return err
+	}
+	m.mu.Unlock()
+
+	if err := os.MkdirAll(filepath.Dir(part), 0o700); err != nil {
+		return errNoFolder
+	}
+	resp, err := cl.OpenDownload(ctx, j.id, format, kbps, from, partTag)
+	if err != nil {
+		if ctx.Err() != nil {
+			return errStopped
+		}
+		return err
+	}
+	defer resp.Body.Close()
+	total := int64(-1)
+	if resp.StatusCode == http.StatusPartialContent {
+		start, size, ok := contentRange(resp.Header.Get("Content-Range"))
+		if !ok || start != from {
+			return fmt.Errorf("the server resumed at the wrong place")
+		}
+		total = size
+	} else {
+		from = 0
+		if resp.ContentLength >= 0 {
+			total = resp.ContentLength
+		}
+	}
+	tag := resp.Header.Get("ETag")
+	if tag == "" || strings.HasPrefix(tag, "W/") {
+		tag = resp.Header.Get("Last-Modified")
+	}
+	m.mu.Lock()
+	if s := m.ix.Songs[j.id]; s != nil && m.gen == j.gen {
+		s.PartFormat, s.PartTag = fmtKey, tag
+		m.saveLaterLocked()
+	}
+	j.total = total
+	if total < 0 {
+		j.total = expected
+	}
+	j.done = from
+	m.mu.Unlock()
+
+	f, err := os.OpenFile(part, os.O_CREATE|os.O_RDWR, 0o600)
+	if err != nil {
+		return errNoFolder
+	}
+	h := sha256.New()
+	if from > 0 {
+		if _, err := io.Copy(h, io.LimitReader(f, from)); err != nil {
+			f.Close()
+			return err
+		}
+	}
+	if err := f.Truncate(from); err != nil {
+		f.Close()
+		return errNoFolder
+	}
+	if _, err := f.Seek(from, io.SeekStart); err != nil {
+		f.Close()
+		return errNoFolder
+	}
+	written, err := m.copy(ctx, j, f, io.MultiWriter(h), resp.Body, from, limit)
+	if serr := f.Sync(); err == nil && serr != nil {
+		err = errNoFolder
+	}
+	f.Close()
+	if err != nil {
+		if ctx.Err() != nil {
+			return errStopped
+		}
+		return err
+	}
+	if total >= 0 && written != total {
+		return errShort
+	}
+	if written == 0 {
+		return errShort
+	}
+	if format == "" && meta.Size > 0 && written != meta.Size && total < 0 {
+		return errShort // no length from HTTP, and not the size the server lists
+	}
+	sum := hex.EncodeToString(h.Sum(nil))
+	m.mu.Lock()
+	if m.gen != j.gen || m.ix == nil || j.removed {
+		m.mu.Unlock()
+		os.Remove(part)
+		return errStopped
+	}
+	s = m.ix.Songs[j.id]
+	if s == nil {
+		m.mu.Unlock()
+		os.Remove(part)
+		return errStopped
+	}
+	old := s.File
+	if err := os.Rename(part, filepath.Join(dir, final)); err != nil {
+		m.mu.Unlock()
+		return errNoFolder
+	}
+	if old != "" && old != final {
+		os.Remove(filepath.Join(dir, old))
+	}
+	s.File, s.Size, s.SHA256, s.Format, s.Done, s.Stale = final, written, sum, fmtKey, time.Now(), false
+	s.PartFormat, s.PartTag = "", ""
+	needLyrics := !s.Lyrics
+	m.saveLaterLocked()
+	m.mu.Unlock()
+	m.fetchCover(meta.CoverArt)
+	if needLyrics {
+		m.fetchLyrics(meta)
+	}
+	return nil
+}
+
+// copy writes the body to the file, counting progress and checking the limit and the disk as it goes.
+func (m *Manager) copy(ctx context.Context, j *job, f *os.File, h io.Writer, body io.Reader, from, limit int64) (int64, error) {
+	buf := make([]byte, 256<<10)
+	written := from
+	nextCheck := from + 8<<20
+	for {
+		if ctx.Err() != nil {
+			return written, errStopped
+		}
+		n, rerr := body.Read(buf)
+		if n > 0 {
+			if _, err := f.Write(buf[:n]); err != nil {
+				return written, errNoDisk
+			}
+			h.Write(buf[:n])
+			written += int64(n)
+			m.mu.Lock()
+			j.done = written
+			if written > j.total {
+				j.total = written
+			}
+			var err error
+			if written >= nextCheck {
+				nextCheck = written + 8<<20
+				err = m.roomLocked(j, 0, limit)
+			}
+			m.mu.Unlock()
+			m.changed("downloads")
+			if err != nil {
+				return written, err
+			}
+		}
+		if rerr == io.EOF {
+			return written, nil
+		}
+		if rerr != nil {
+			if ctx.Err() != nil {
+				return written, errStopped
+			}
+			return written, rerr
+		}
+	}
+}
+
+// roomLocked says whether need more bytes fit: under the limit, counting what is downloaded and what the other
+// downloads still expect, and leaving the disk's reserve free.
+func (m *Manager) roomLocked(j *job, need, limit int64) error {
+	used := m.usedLocked()
+	for _, o := range m.active {
+		if o != j && o.total > o.done {
+			used += o.total - o.done
+		}
+		used += o.done // parts being written count too
+	}
+	if limit > 0 && used+need > limit {
+		return errNoRoom
+	}
+	free, err := m.o.FreeSpace(m.dir)
+	if err == nil && free-need < Reserve {
+		return errNoDisk
+	}
+	return nil
+}
+
+func (m *Manager) usedLocked() int64 {
+	var used int64
+	for _, s := range m.ix.Songs {
+		if s.File != "" {
+			used += s.Size
+		}
+	}
+	return used
+}
+
+func contentRange(v string) (start, size int64, ok bool) {
+	// bytes 100-199/200
+	v = strings.TrimPrefix(v, "bytes ")
+	r, sz, found := strings.Cut(v, "/")
+	if !found {
+		return 0, 0, false
+	}
+	a, _, found := strings.Cut(r, "-")
+	if !found {
+		return 0, 0, false
+	}
+	start, err1 := strconv.ParseInt(a, 10, 64)
+	size, err2 := strconv.ParseInt(sz, 10, 64)
+	if sz == "*" {
+		size, err2 = -1, nil
+	}
+	return start, size, err1 == nil && err2 == nil
+}
+
+// fetchCover keeps a cover (600 px) if it isn't kept yet.
+func (m *Manager) fetchCover(id string) {
+	cl := m.o.Client()
+	m.mu.Lock()
+	dir := m.dir
+	m.mu.Unlock()
+	if id == "" || cl == nil || dir == "" {
+		return
+	}
+	path := filepath.Join(dir, coverPath(id))
+	if _, err := os.Stat(path); err == nil {
+		return
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+	defer cancel()
+	data, _, err := cl.Cover(ctx, id, 600)
+	if err != nil {
+		return
+	}
+	writeFileAtomic(path, data)
+}
+
+// fetchLyrics keeps a song's lyrics (or that it has none).
+func (m *Manager) fetchLyrics(meta subsonic.Song) {
+	cl := m.o.Client()
+	if cl == nil {
+		return
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+	defer cancel()
+	l, err := cl.Lyrics(ctx, meta)
+	if err != nil {
+		return
+	}
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	if m.ix == nil || m.ix.Songs[meta.ID] == nil {
+		return
+	}
+	s := m.ix.Songs[meta.ID]
+	s.Lyrics = true
+	if l != nil {
+		data, _ := json.Marshal(l)
+		rel := lyricsPath(meta.ID)
+		if writeFileAtomic(filepath.Join(m.dir, rel), data) == nil {
+			s.LyricsFile = rel
+		}
+	}
+	m.saveLaterLocked()
+}
+
+// --- moving to another folder ---
+
+func (m *Manager) move(from, to string) {
+	m.stopAll()
+	m.saveNow()
+	m.mu.Lock()
+	m.moving = true
+	m.gen++
+	server, user := "", ""
+	if m.ix != nil {
+		server, user = m.ix.Server, m.ix.User
+	}
+	m.mu.Unlock()
+	m.changed("downloads")
+	err := moveTree(from, to)
+	if err != nil {
+		m.o.Logf("offline: couldn't move the downloads: %v", err)
+	}
+	m.mu.Lock()
+	m.moving = false
+	if err != nil {
+		m.set.Folder = from // stay where they are
+		m.problem = "move"
+	}
+	m.mu.Unlock()
+	if server != "" {
+		m.SetAccount(server, user)
+	}
+	m.changed("downloads")
+}
+
+// moveTree moves every account folder from one downloads folder to another: renamed when on the same disk,
+// else copied and then removed.
+func moveTree(from, to string) error {
+	entries, err := os.ReadDir(from)
+	if err != nil {
+		if os.IsNotExist(err) {
+			return nil
+		}
+		return err
+	}
+	if err := os.MkdirAll(to, 0o700); err != nil {
+		return err
+	}
+	for _, e := range entries {
+		if !e.IsDir() || len(e.Name()) != 16 {
+			continue
+		}
+		src, dst := filepath.Join(from, e.Name()), filepath.Join(to, e.Name())
+		if _, err := os.Stat(dst); err == nil {
+			return fmt.Errorf("the new folder already holds downloads")
+		}
+		if os.Rename(src, dst) == nil {
+			continue
+		}
+		if err := copyTree(src, dst); err != nil {
+			os.RemoveAll(dst)
+			return err
+		}
+		os.RemoveAll(src)
+	}
+	return nil
+}
+
+func copyTree(src, dst string) error {
+	return filepath.WalkDir(src, func(p string, d os.DirEntry, err error) error {
+		if err != nil {
+			return err
+		}
+		rel, _ := filepath.Rel(src, p)
+		target := filepath.Join(dst, rel)
+		if d.IsDir() {
+			return os.MkdirAll(target, 0o700)
+		}
+		in, err := os.Open(p)
+		if err != nil {
+			return err
+		}
+		defer in.Close()
+		out, err := os.OpenFile(target, os.O_CREATE|os.O_WRONLY|os.O_TRUNC, 0o600)
+		if err != nil {
+			return err
+		}
+		if _, err := io.Copy(out, in); err != nil {
+			out.Close()
+			return err
+		}
+		if err := out.Sync(); err != nil {
+			out.Close()
+			return err
+		}
+		return out.Close()
+	})
+}
+
+// Verify reads every downloaded file again and compares it with the checksum taken when it was downloaded; a file
+// that differs (or is gone) is fetched again. It returns how many were bad.
+func (m *Manager) Verify(ctx context.Context) int {
+	m.mu.Lock()
+	if m.ix == nil {
+		m.mu.Unlock()
+		return 0
+	}
+	type item struct{ id, path, sum string }
+	var items []item
+	for id, s := range m.ix.Songs {
+		if s.File != "" && s.SHA256 != "" {
+			items = append(items, item{id, filepath.Join(m.dir, s.File), s.SHA256})
+		}
+	}
+	gen := m.gen
+	m.mu.Unlock()
+	bad := 0
+	for _, it := range items {
+		if ctx.Err() != nil {
+			break
+		}
+		if sumFile(it.path, sha256.New()) == it.sum {
+			continue
+		}
+		bad++
+		m.mu.Lock()
+		if s := m.ix.Songs[it.id]; s != nil && m.gen == gen && s.SHA256 == it.sum {
+			os.Remove(it.path)
+			s.File, s.SHA256, s.Done = "", "", time.Time{}
+			m.saveLaterLocked()
+		}
+		m.mu.Unlock()
+	}
+	if bad > 0 {
+		m.changed("offline")
+		m.kick()
+	}
+	return bad
+}
+
+func sumFile(path string, h hash.Hash) string {
+	f, err := os.Open(path)
+	if err != nil {
+		return ""
+	}
+	defer f.Close()
+	if _, err := io.Copy(h, f); err != nil {
+		return ""
+	}
+	return hex.EncodeToString(h.Sum(nil))
+}

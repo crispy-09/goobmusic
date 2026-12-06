@@ -1,0 +1,761 @@
+package offline
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"os"
+	"path/filepath"
+	"slices"
+	"strings"
+	"sync"
+	"time"
+
+	"goobmusic/internal/subsonic"
+)
+
+// Settings are the user's choices for downloads.
+type Settings struct {
+	Folder  string // where downloads are kept
+	Format  string // "" keeps the original files; else the server makes copies in this format ("mp3", "opus", "aac")
+	Bitrate int    // kbps for Format
+	Limit   int64  // bytes the downloads may take; 0 no limit (the disk's own reserve still holds)
+}
+
+// Reserve is what is always left free on the disk, whatever the limit.
+const Reserve = 1 << 30
+
+// Options set up a Manager.
+type Options struct {
+	Settings Settings
+	// Client is the server client (nil when signed out); Online says whether the server answers.
+	Client func() *subsonic.Client
+	Online func() bool
+	// OnChange: "offline" when the kept songs changed, "downloads" when progress moved (at most a few times a
+	// second).
+	OnChange func(what string)
+	Logf     func(format string, args ...any)
+	// Workers is how many songs download at once (default 2).
+	Workers int
+	// FreeSpace overrides the disk's free space (tests).
+	FreeSpace func(dir string) (int64, error)
+}
+
+// Manager keeps the downloads of the signed-in account and fetches what is missing.
+type Manager struct {
+	o Options
+
+	mu        sync.Mutex
+	set       Settings
+	dir       string // the account's folder; "" when signed out
+	ix        *index
+	active    map[string]*job
+	tries     map[string]int       // failed attempts in a row, by song
+	failed    map[string]string    // songs given up on until a retry, with why
+	retryAt   map[string]time.Time // transient failures wait until then
+	paused    bool
+	problem   string // why nothing downloads now ("", "offline", "limit", "disk", "folder", "move")
+	problemAt time.Time
+	moving    bool
+	syncing   bool
+	gen       uint64 // bumped when the account or folder changes: jobs of an older generation are dropped
+
+	saveMu   sync.Mutex // one write of the index at a time (taken before mu)
+	timerMu  sync.Mutex
+	saveT    *time.Timer
+	dirty    bool
+	wake     chan struct{}
+	quit     chan struct{}
+	notifyMu sync.Mutex
+	notified time.Time
+	notifyT  *time.Timer
+	wg       sync.WaitGroup
+	once     sync.Once
+}
+
+type job struct {
+	id       string
+	cancel   context.CancelFunc
+	done     int64
+	total    int64
+	gen      uint64
+	started  time.Time
+	paused   bool // cancelled by a pause (the part stays)
+	removed  bool // cancelled because the song is no longer wanted
+	reserved int64
+}
+
+// New starts a manager (signed out until SetAccount).
+func New(o Options) *Manager {
+	if o.Logf == nil {
+		o.Logf = func(string, ...any) {}
+	}
+	if o.OnChange == nil {
+		o.OnChange = func(string) {}
+	}
+	if o.Online == nil {
+		o.Online = func() bool { return true }
+	}
+	if o.Workers <= 0 {
+		o.Workers = 2
+	}
+	if o.FreeSpace == nil {
+		o.FreeSpace = freeSpace
+	}
+	m := &Manager{o: o, set: o.Settings, active: map[string]*job{}, tries: map[string]int{}, failed: map[string]string{},
+		retryAt: map[string]time.Time{}, wake: make(chan struct{}, 1), quit: make(chan struct{})}
+	m.wg.Add(1)
+	go m.scheduler()
+	return m
+}
+
+// Close stops the downloads (their parts stay for next time) and writes the index.
+func (m *Manager) Close() {
+	m.once.Do(func() {
+		close(m.quit)
+		m.mu.Lock()
+		for _, j := range m.active {
+			j.paused = true
+			j.cancel()
+		}
+		m.mu.Unlock()
+		m.wg.Wait()
+		m.saveNow()
+	})
+}
+
+// SetAccount opens the downloads of this server and user ("" signs out: nothing is shown or fetched). The files
+// are checked: a song whose file is missing or has another size is fetched again; files nobody keeps are removed.
+func (m *Manager) SetAccount(server, user string) {
+	m.stopAll()
+	m.saveNow()
+	m.mu.Lock()
+	m.gen++
+	m.dir, m.ix = "", nil
+	m.tries, m.failed, m.retryAt = map[string]int{}, map[string]string{}, map[string]time.Time{}
+	if server != "" && m.set.Folder != "" {
+		m.dir = filepath.Join(m.set.Folder, accountDir(server, user))
+		m.ix = readIndex(filepath.Join(m.dir, "index.json"), server, user)
+		m.checkFilesLocked()
+	}
+	m.mu.Unlock()
+	m.changed("offline")
+	m.kick()
+}
+
+// checkFilesLocked compares the index with the folder after a start (or a crash): missing or wrong-sized files
+// are fetched again, stray files (no song keeps them; parts of songs nobody wants) go.
+func (m *Manager) checkFilesLocked() {
+	want := m.wantedLocked()
+	keep := map[string]bool{}
+	for id, s := range m.ix.Songs {
+		if !want[id] {
+			delete(m.ix.Songs, id)
+			m.dirty = true
+			continue
+		}
+		if s.File != "" {
+			fi, err := os.Stat(filepath.Join(m.dir, s.File))
+			if err != nil || fi.Size() != s.Size {
+				m.o.Logf("offline: a downloaded file is missing or changed; fetching it again")
+				s.File, s.Done, s.SHA256 = "", time.Time{}, ""
+				m.dirty = true
+			} else {
+				keep[s.File] = true
+			}
+		}
+		if s.LyricsFile != "" {
+			keep[s.LyricsFile] = true
+		}
+		if s.Meta.CoverArt != "" {
+			keep[coverPath(s.Meta.CoverArt)] = true
+		}
+	}
+	for _, c := range m.ix.Collections {
+		if c.CoverArt != "" {
+			keep[coverPath(c.CoverArt)] = true
+		}
+	}
+	for _, sub := range []string{"songs", "covers", "lyrics"} {
+		filepath.WalkDir(filepath.Join(m.dir, sub), func(p string, d os.DirEntry, err error) error {
+			if err != nil || d.IsDir() {
+				return nil
+			}
+			rel, _ := filepath.Rel(m.dir, p)
+			if keep[rel] {
+				return nil
+			}
+			if strings.HasSuffix(rel, ".part") {
+				base := strings.TrimSuffix(filepath.Base(rel), ".part")
+				id := strings.TrimSuffix(base, filepath.Ext(base))
+				if s := m.songByFileIDLocked(id); s != nil && (s.File == "" || s.Stale) {
+					return nil // resumed later
+				}
+			}
+			os.Remove(p)
+			return nil
+		})
+	}
+	m.saveLaterLocked()
+}
+
+func (m *Manager) songByFileIDLocked(fid string) *Song {
+	for id, s := range m.ix.Songs {
+		if fileID(id) == fid {
+			return s
+		}
+	}
+	return nil
+}
+
+// Configure applies new settings. Another folder moves the downloads there (in the background).
+func (m *Manager) Configure(s Settings) {
+	m.mu.Lock()
+	old := m.set
+	m.set = s
+	if m.problem != "offline" {
+		m.problem = ""
+	}
+	m.mu.Unlock()
+	if s.Folder != old.Folder && old.Folder != "" && s.Folder != "" {
+		go m.move(old.Folder, s.Folder)
+		return
+	}
+	m.kick()
+	m.changed("downloads")
+}
+
+// --- what is kept ---
+
+func (m *Manager) wantedLocked() map[string]bool {
+	want := map[string]bool{}
+	for _, c := range m.ix.Collections {
+		for _, id := range c.SongIDs {
+			want[id] = true
+		}
+	}
+	return want
+}
+
+// File is the path of a downloaded song's file, or "" when it isn't downloaded (or still downloading).
+func (m *Manager) File(id string) string {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	if m.ix == nil || m.moving {
+		return ""
+	}
+	if s := m.ix.Songs[id]; s != nil && s.File != "" {
+		return filepath.Join(m.dir, s.File)
+	}
+	return ""
+}
+
+// Lyrics are a downloaded song's lyrics: have is false when they weren't kept (ask the server); l is nil when the
+// server had none.
+func (m *Manager) Lyrics(id string) (l *subsonic.Lyrics, have bool) {
+	m.mu.Lock()
+	if m.ix == nil {
+		m.mu.Unlock()
+		return nil, false
+	}
+	s := m.ix.Songs[id]
+	if s == nil || !s.Lyrics || s.File == "" {
+		m.mu.Unlock()
+		return nil, false
+	}
+	path := ""
+	if s.LyricsFile != "" {
+		path = filepath.Join(m.dir, s.LyricsFile)
+	}
+	m.mu.Unlock()
+	if path == "" {
+		return nil, true
+	}
+	data, err := os.ReadFile(path)
+	if err != nil {
+		return nil, false
+	}
+	var out subsonic.Lyrics
+	if json.Unmarshal(data, &out) != nil {
+		return nil, false
+	}
+	return &out, true
+}
+
+// Cover is a kept cover's picture (600 px), if there is one.
+func (m *Manager) Cover(id string) ([]byte, bool) {
+	m.mu.Lock()
+	dir := m.dir
+	m.mu.Unlock()
+	if dir == "" || id == "" {
+		return nil, false
+	}
+	data, err := os.ReadFile(filepath.Join(dir, coverPath(id)))
+	return data, err == nil
+}
+
+// Add downloads a collection: an album, a playlist, the liked songs (id "") or one song. keep: songs added to it on
+// the server later are fetched too and removed ones dropped. It asks the server for the songs, so it needs it.
+func (m *Manager) Add(ctx context.Context, kind, id string, keep bool) error {
+	cl := m.o.Client()
+	if cl == nil {
+		return errors.New("Not signed in to a server")
+	}
+	c, songs, err := fetchCollection(ctx, cl, kind, id)
+	if err != nil {
+		return err
+	}
+	m.mu.Lock()
+	if m.ix == nil {
+		m.mu.Unlock()
+		return errors.New("Downloads are off")
+	}
+	c.Keep = keep
+	c.Added, c.Synced = time.Now(), time.Now()
+	if old := m.ix.Collections[c.Key()]; old != nil {
+		c.Added, c.Paused = old.Added, old.Paused
+		if kind == KindSong {
+			c.Keep = old.Keep
+		}
+	} else {
+		m.ix.Order = append(m.ix.Order, c.Key())
+	}
+	m.ix.Collections[c.Key()] = c
+	m.mergeSongsLocked(songs)
+	for _, sid := range c.SongIDs {
+		delete(m.failed, sid)
+		delete(m.tries, sid)
+	}
+	m.saveLaterLocked()
+	m.mu.Unlock()
+	go m.fetchCover(c.CoverArt)
+	m.changed("offline")
+	m.kick()
+	return nil
+}
+
+// fetchCollection asks the server for a collection's details and songs.
+func fetchCollection(ctx context.Context, cl *subsonic.Client, kind, id string) (*Collection, []subsonic.Song, error) {
+	c := &Collection{Kind: kind, ID: id}
+	var songs []subsonic.Song
+	switch kind {
+	case KindAlbum:
+		a, s, err := cl.Album(ctx, id)
+		if err != nil {
+			return nil, nil, err
+		}
+		c.Name, c.Artist, c.ArtistID, c.CoverArt, c.Year = a.Name, a.Artist, a.ArtistID, a.CoverArt, a.Year
+		songs = s
+	case KindPlaylist:
+		p, s, err := cl.Playlist(ctx, id)
+		if err != nil {
+			return nil, nil, err
+		}
+		c.Name, c.Owner, c.CoverArt = p.Name, p.Owner, p.CoverArt
+		songs = s
+	case KindLiked:
+		c.ID = ""
+		st, err := cl.Starred(ctx)
+		if err != nil {
+			return nil, nil, err
+		}
+		c.Name = "Liked songs"
+		songs = st.Songs
+	case KindSong:
+		s, err := cl.Song(ctx, id)
+		if err != nil {
+			return nil, nil, err
+		}
+		c.Name, c.Artist, c.CoverArt = s.Title, s.Artist, s.CoverArt
+		songs = []subsonic.Song{s}
+	default:
+		return nil, nil, fmt.Errorf("unknown kind %q", kind)
+	}
+	c.SongIDs = make([]string, 0, len(songs))
+	for _, s := range songs {
+		c.SongIDs = append(c.SongIDs, s.ID)
+	}
+	return c, songs, nil
+}
+
+// mergeSongsLocked records songs' details; a song whose file changed on the server (another size, format or
+// length) is marked stale and fetched again.
+func (m *Manager) mergeSongsLocked(songs []subsonic.Song) {
+	for _, s := range songs {
+		old := m.ix.Songs[s.ID]
+		if old == nil {
+			m.ix.Songs[s.ID] = &Song{Meta: s}
+			continue
+		}
+		if old.File != "" && old.Format == "" && changedOnServer(old.Meta, s) {
+			old.Stale = true
+		}
+		old.Meta = s
+	}
+}
+
+func changedOnServer(a, b subsonic.Song) bool {
+	return (a.Size > 0 && b.Size > 0 && a.Size != b.Size) || !strings.EqualFold(a.Suffix, b.Suffix) ||
+		(a.Duration > 0 && b.Duration > 0 && int(a.Duration) != int(b.Duration))
+}
+
+// Remove stops keeping a collection; its songs that nothing else keeps are deleted.
+func (m *Manager) Remove(kind, id string) {
+	m.mu.Lock()
+	if m.ix == nil {
+		m.mu.Unlock()
+		return
+	}
+	key := kind + ":" + id
+	delete(m.ix.Collections, key)
+	m.ix.Order = slices.DeleteFunc(m.ix.Order, func(k string) bool { return k == key })
+	m.collectLocked()
+	if m.problem == "limit" || m.problem == "disk" {
+		m.problem = ""
+	}
+	m.mu.Unlock()
+	m.changed("offline")
+	m.kick()
+}
+
+// RemoveAll deletes every download of the account.
+func (m *Manager) RemoveAll() {
+	m.mu.Lock()
+	if m.ix == nil {
+		m.mu.Unlock()
+		return
+	}
+	m.ix.Collections = map[string]*Collection{}
+	m.ix.Order = nil
+	m.collectLocked()
+	m.mu.Unlock()
+	m.changed("offline")
+}
+
+// collectLocked deletes songs nothing keeps (stopping their downloads), and covers nothing uses.
+func (m *Manager) collectLocked() {
+	want := m.wantedLocked()
+	covers := map[string]bool{}
+	for _, c := range m.ix.Collections {
+		covers[c.CoverArt] = true
+	}
+	for id, s := range m.ix.Songs {
+		if want[id] {
+			covers[s.Meta.CoverArt] = true
+			continue
+		}
+		if j := m.active[id]; j != nil {
+			j.removed = true
+			j.cancel()
+		}
+		if s.File != "" {
+			os.Remove(filepath.Join(m.dir, s.File))
+			os.Remove(filepath.Join(m.dir, s.File+".part"))
+		}
+		for _, ext := range []string{s.Meta.Suffix, "mp3", "opus", "aac", "ogg", "m4a"} {
+			os.Remove(filepath.Join(m.dir, songPath(id, ext)+".part"))
+		}
+		if s.LyricsFile != "" {
+			os.Remove(filepath.Join(m.dir, s.LyricsFile))
+		}
+		delete(m.ix.Songs, id)
+		delete(m.failed, id)
+		delete(m.tries, id)
+	}
+	entries, _ := os.ReadDir(filepath.Join(m.dir, "covers"))
+	keep := map[string]bool{}
+	for c := range covers {
+		if c != "" {
+			keep[filepath.Base(coverPath(c))] = true
+		}
+	}
+	for _, e := range entries {
+		if !keep[e.Name()] {
+			os.Remove(filepath.Join(m.dir, "covers", e.Name()))
+		}
+	}
+	m.saveLaterLocked()
+}
+
+// SetKeep turns "keep downloaded" (follow the server's changes) on or off for a collection.
+func (m *Manager) SetKeep(kind, id string, on bool) {
+	m.mu.Lock()
+	if m.ix != nil {
+		if c := m.ix.Collections[kind+":"+id]; c != nil {
+			c.Keep = on
+			m.saveLaterLocked()
+		}
+	}
+	m.mu.Unlock()
+	m.changed("offline")
+}
+
+// Pause pauses or resumes one collection's downloads (key "" all of them). A paused download keeps what it has.
+func (m *Manager) Pause(key string, on bool) {
+	m.mu.Lock()
+	if key == "" {
+		m.paused = on
+	} else if m.ix != nil {
+		if c := m.ix.Collections[key]; c != nil {
+			c.Paused = on
+			m.saveLaterLocked()
+		}
+	}
+	if on {
+		for id, j := range m.active {
+			if !m.wantedNowLocked(id) {
+				j.paused = true
+				j.cancel()
+			}
+		}
+	}
+	m.mu.Unlock()
+	m.changed("downloads")
+	m.kick()
+}
+
+// Retry tries the songs that failed again (of one collection; key "" all).
+func (m *Manager) Retry(key string) {
+	m.mu.Lock()
+	if m.ix != nil {
+		var ids []string
+		if c := m.ix.Collections[key]; c != nil {
+			ids = c.SongIDs
+		} else {
+			for id := range m.failed {
+				ids = append(ids, id)
+			}
+			for id := range m.retryAt {
+				ids = append(ids, id)
+			}
+		}
+		for _, id := range ids {
+			delete(m.failed, id)
+			delete(m.tries, id)
+			delete(m.retryAt, id)
+		}
+	}
+	m.problem = ""
+	m.mu.Unlock()
+	m.changed("downloads")
+	m.kick()
+}
+
+// --- keeping collections in step with the server ---
+
+// Sync brings every collection with "keep downloaded" up to date: new songs are fetched, removed ones dropped (and
+// a collection the server no longer has is dropped). Every collection's songs are checked for files that changed
+// on the server.
+func (m *Manager) Sync(ctx context.Context) error {
+	cl := m.o.Client()
+	m.mu.Lock()
+	if cl == nil || m.ix == nil || m.syncing {
+		m.mu.Unlock()
+		return nil
+	}
+	m.syncing = true
+	var cols []Collection
+	for _, k := range m.ix.Order {
+		cols = append(cols, *m.ix.Collections[k])
+	}
+	gen := m.gen
+	m.mu.Unlock()
+	defer func() {
+		m.mu.Lock()
+		m.syncing = false
+		m.mu.Unlock()
+	}()
+	var firstErr error
+	for _, old := range cols {
+		fresh, songs, err := fetchCollection(ctx, cl, old.Kind, old.ID)
+		gone := subsonic.IsNotFound(err)
+		if err != nil && !gone {
+			if firstErr == nil {
+				firstErr = err
+			}
+			if subsonic.IsUnreachable(err) || ctx.Err() != nil {
+				break
+			}
+			continue
+		}
+		m.mu.Lock()
+		if m.gen != gen || m.ix == nil {
+			m.mu.Unlock()
+			return nil
+		}
+		c := m.ix.Collections[old.Key()]
+		switch {
+		case c == nil:
+		case gone && c.Keep:
+			delete(m.ix.Collections, c.Key())
+			m.ix.Order = slices.DeleteFunc(m.ix.Order, func(k string) bool { return k == c.Key() })
+		case gone:
+		case c.Keep:
+			c.SongIDs = fresh.SongIDs
+			c.Name, c.Artist, c.ArtistID, c.Owner, c.Year = fresh.Name, fresh.Artist, fresh.ArtistID, fresh.Owner, fresh.Year
+			if fresh.CoverArt != c.CoverArt {
+				c.CoverArt = fresh.CoverArt
+				go m.fetchCover(c.CoverArt)
+			}
+			c.Synced = time.Now()
+			m.mergeSongsLocked(songs)
+		default:
+			// not kept in step: the songs it has stay; their details and changed files are still followed
+			mine := map[string]bool{}
+			for _, id := range c.SongIDs {
+				mine[id] = true
+			}
+			var keepSongs []subsonic.Song
+			for _, s := range songs {
+				if mine[s.ID] {
+					keepSongs = append(keepSongs, s)
+				}
+			}
+			m.mergeSongsLocked(keepSongs)
+		}
+		m.collectLocked()
+		m.mu.Unlock()
+	}
+	m.changed("offline")
+	m.kick()
+	return firstErr
+}
+
+// --- scrobbles made offline ---
+
+// QueueScrobble keeps a play the server couldn't be told about.
+func (m *Manager) QueueScrobble(id string, at time.Time) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	if m.ix == nil {
+		return
+	}
+	m.ix.Scrobbles = append(m.ix.Scrobbles, Scrobble{ID: id, At: at})
+	if len(m.ix.Scrobbles) > 5000 {
+		m.ix.Scrobbles = m.ix.Scrobbles[len(m.ix.Scrobbles)-5000:]
+	}
+	m.saveLaterLocked()
+}
+
+// FlushScrobbles sends the plays kept while offline, oldest first; it stops at the first that can't be sent
+// because the server is unreachable (the rest stay). A play the server refuses is dropped.
+func (m *Manager) FlushScrobbles(ctx context.Context, cl *subsonic.Client) int {
+	sent := 0
+	for {
+		m.mu.Lock()
+		if m.ix == nil || len(m.ix.Scrobbles) == 0 {
+			m.mu.Unlock()
+			return sent
+		}
+		s := m.ix.Scrobbles[0]
+		m.mu.Unlock()
+		err := cl.Scrobble(ctx, s.ID, true, s.At)
+		if err != nil && (subsonic.IsUnreachable(err) || ctx.Err() != nil) {
+			return sent
+		}
+		m.mu.Lock()
+		if m.ix != nil && len(m.ix.Scrobbles) > 0 && m.ix.Scrobbles[0] == s {
+			m.ix.Scrobbles = m.ix.Scrobbles[1:]
+			m.saveLaterLocked()
+		}
+		m.mu.Unlock()
+		if err == nil {
+			sent++
+		}
+	}
+}
+
+// PendingScrobbles is how many plays wait to be sent.
+func (m *Manager) PendingScrobbles() int {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	if m.ix == nil {
+		return 0
+	}
+	return len(m.ix.Scrobbles)
+}
+
+// --- the index on disk ---
+
+// saveLaterLocked writes the index a moment after the last change.
+func (m *Manager) saveLaterLocked() {
+	m.dirty = true
+	m.timerMu.Lock()
+	defer m.timerMu.Unlock()
+	if m.saveT == nil {
+		m.saveT = time.AfterFunc(700*time.Millisecond, func() {
+			m.timerMu.Lock()
+			m.saveT = nil
+			m.timerMu.Unlock()
+			m.saveNow()
+		})
+	}
+}
+
+func (m *Manager) saveNow() {
+	m.saveMu.Lock()
+	defer m.saveMu.Unlock()
+	m.mu.Lock()
+	if !m.dirty || m.ix == nil || m.dir == "" || m.moving {
+		m.mu.Unlock()
+		return
+	}
+	data, err := json.Marshal(m.ix)
+	path := filepath.Join(m.dir, "index.json")
+	m.dirty = false
+	m.mu.Unlock()
+	if err == nil {
+		err = writeFileAtomic(path, data)
+	}
+	if err != nil {
+		m.o.Logf("offline: couldn't write the index: %v", err)
+		m.mu.Lock()
+		m.dirty = true
+		m.mu.Unlock()
+	}
+}
+
+// --- notifying ---
+
+// changed tells the window: "offline" at once, "downloads" at most 4 times a second.
+func (m *Manager) changed(what string) {
+	if what == "offline" {
+		m.o.OnChange("offline")
+		return
+	}
+	m.notifyMu.Lock()
+	defer m.notifyMu.Unlock()
+	if m.notifyT != nil {
+		return
+	}
+	wait := 250*time.Millisecond - time.Since(m.notified)
+	if wait <= 0 {
+		m.notified = time.Now()
+		go m.o.OnChange("downloads")
+		return
+	}
+	m.notifyT = time.AfterFunc(wait, func() {
+		m.notifyMu.Lock()
+		m.notifyT = nil
+		m.notified = time.Now()
+		m.notifyMu.Unlock()
+		m.o.OnChange("downloads")
+	})
+}
+
+func (m *Manager) kick() {
+	select {
+	case m.wake <- struct{}{}:
+	default:
+	}
+}
+
+func (m *Manager) stopAll() {
+	m.mu.Lock()
+	for _, j := range m.active {
+		j.paused = true
+		j.cancel()
+	}
+	m.mu.Unlock()
+}

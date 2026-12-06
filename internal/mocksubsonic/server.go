@@ -64,6 +64,14 @@ type Server struct {
 	handlers map[string]handlerFunc
 
 	plMu sync.RWMutex // guards lib.playlists, lib.playlistByID and their entries (playlists can be edited)
+
+	// test hooks for downloads (guarded by mu)
+	gone       map[string]bool   // songs removed from the server
+	fileFor    map[string]string // a song's file replaced (another file, another size)
+	sizeFor    map[string]int64
+	cutAfter   int64 // stream/download answers stop after this many bytes (0: whole)
+	rate       int64 // stream/download bytes per second (0: as fast as possible)
+	lastStream url.Values
 }
 
 type apiError struct {
@@ -358,6 +366,9 @@ func (s *Server) songJSON(t *song) map[string]any {
 		m["musicBrainzId"] = t.MBID
 	}
 	s.mu.Lock()
+	if n, ok := s.sizeFor[t.ID]; ok {
+		m["size"] = n
+	}
 	if st, ok := s.starred[t.ID]; ok {
 		m["starred"] = ts(st)
 	}
@@ -410,7 +421,9 @@ func (s *Server) albumJSON(al *album, withSongs bool) map[string]any {
 	if withSongs {
 		songs := make([]map[string]any, 0, len(al.Songs))
 		for _, t := range al.Songs {
-			songs = append(songs, s.songJSON(t))
+			if !s.isGone(t.ID) {
+				songs = append(songs, s.songJSON(t))
+			}
 		}
 		m["song"] = songs
 	}
@@ -465,7 +478,9 @@ func (s *Server) playlistJSON(p *playlist, withEntries bool) map[string]any {
 	if withEntries {
 		entries := make([]map[string]any, 0, len(p.Entries))
 		for _, t := range p.Entries {
-			entries = append(entries, s.songJSON(t))
+			if !s.isGone(t.ID) {
+				entries = append(entries, s.songJSON(t))
+			}
 		}
 		m["entry"] = entries
 	}
@@ -574,7 +589,7 @@ func (s *Server) getSong(_ http.ResponseWriter, r *http.Request) (map[string]any
 		return nil, e
 	}
 	t := s.lib.songByID[id]
-	if t == nil {
+	if t == nil || s.isGone(id) {
 		return nil, fail(errNotFound, "Song not found")
 	}
 	return map[string]any{"song": s.songJSON(t)}, nil
@@ -698,7 +713,7 @@ func (s *Server) getStarred2(http.ResponseWriter, *http.Request) (map[string]any
 		}
 	}
 	for _, t := range s.lib.songs {
-		if s.isStarred(t.ID) {
+		if s.isStarred(t.ID) && !s.isGone(t.ID) {
 			songs = append(songs, s.songJSON(t))
 		}
 	}
@@ -802,10 +817,26 @@ func (s *Server) stream(w http.ResponseWriter, r *http.Request) (map[string]any,
 		return nil, e
 	}
 	t := s.lib.songByID[id]
-	if t == nil {
+	if t == nil || s.isGone(id) {
 		return nil, fail(errNotFound, "Song not found")
 	}
-	f, err := os.Open(t.File)
+	s.mu.Lock()
+	file := t.File
+	if f := s.fileFor[id]; f != "" {
+		file = f
+	}
+	s.lastStream = url.Values{"_endpoint": {strings.TrimSuffix(strings.TrimPrefix(r.URL.Path, "/rest/"), ".view")}, "_range": {r.Header.Get("Range")}}
+	for k, v := range r.Form {
+		if k != "t" && k != "s" && k != "p" {
+			s.lastStream[k] = v
+		}
+	}
+	cut, rate := s.cutAfter, s.rate
+	s.mu.Unlock()
+	if cut > 0 || rate > 0 {
+		w = &limitedWriter{ResponseWriter: w, left: cut, rate: rate}
+	}
+	f, err := os.Open(file)
 	if err != nil {
 		return nil, fail(errGeneric, "cannot open audio: %v", err)
 	}
@@ -817,6 +848,124 @@ func (s *Server) stream(w http.ResponseWriter, r *http.Request) (map[string]any,
 	w.Header().Set("Content-Type", t.ContentType)
 	http.ServeContent(w, r, filepath.Base(t.File), fi.ModTime(), f)
 	return nil, nil
+}
+
+// limitedWriter cuts an answer after `left` bytes (the connection is dropped) and/or paces it at `rate` bytes a
+// second, for tests of interrupted and paused downloads.
+type limitedWriter struct {
+	http.ResponseWriter
+	left, rate int64
+	cut        bool
+}
+
+func (l *limitedWriter) Write(b []byte) (int, error) {
+	n := 0
+	for len(b) > 0 {
+		chunk := b
+		if l.rate > 0 && int64(len(chunk)) > l.rate/20 {
+			chunk = chunk[:max(1, l.rate/20)]
+		}
+		if l.cut || l.left > 0 {
+			l.cut = true
+			if l.left <= 0 {
+				if fl, ok := l.ResponseWriter.(http.Flusher); ok {
+					fl.Flush()
+				}
+				panic(http.ErrAbortHandler)
+			}
+			if int64(len(chunk)) > l.left {
+				chunk = chunk[:l.left]
+			}
+			l.left -= int64(len(chunk))
+		}
+		m, err := l.ResponseWriter.Write(chunk)
+		n += m
+		if err != nil {
+			return n, err
+		}
+		b = b[len(chunk):]
+		if l.rate > 0 {
+			if fl, ok := l.ResponseWriter.(http.Flusher); ok {
+				fl.Flush()
+			}
+			time.Sleep(time.Duration(int64(len(chunk)) * int64(time.Second) / l.rate))
+		}
+	}
+	return n, nil
+}
+
+func (s *Server) isGone(id string) bool {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.gone[id]
+}
+
+// RemoveSong makes the server forget a song: getSong and stream answer "not found", albums, playlists and
+// starred lists leave it out.
+func (s *Server) RemoveSong(id string) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.gone == nil {
+		s.gone = map[string]bool{}
+	}
+	s.gone[id] = true
+}
+
+// SongFile is the file a song is served from (tests compare downloads with it).
+func (s *Server) SongFile(id string) string {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if f := s.fileFor[id]; f != "" {
+		return f
+	}
+	if t := s.lib.songByID[id]; t != nil {
+		return t.File
+	}
+	return ""
+}
+
+// ReplaceSongFile gives a song another file (its bytes plus extra at the end, so it plays the same but has
+// another size and date), as when the file is replaced on the server.
+func (s *Server) ReplaceSongFile(id string, extra []byte) error {
+	t := s.lib.songByID[id]
+	data, err := os.ReadFile(t.File)
+	if err != nil {
+		return err
+	}
+	path := t.File + ".replaced"
+	if err := os.WriteFile(path, append(data, extra...), 0o644); err != nil {
+		return err
+	}
+	later := time.Now().Add(time.Hour)
+	os.Chtimes(path, later, later)
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.fileFor == nil {
+		s.fileFor, s.sizeFor = map[string]string{}, map[string]int64{}
+	}
+	s.fileFor[id], s.sizeFor[id] = path, int64(len(data)+len(extra))
+	return nil
+}
+
+// CutDownloads makes stream and download answers stop after n bytes (0: whole answers again).
+func (s *Server) CutDownloads(n int64) {
+	s.mu.Lock()
+	s.cutAfter = n
+	s.mu.Unlock()
+}
+
+// SetDownloadRate paces stream and download answers at bytes a second (0: as fast as possible).
+func (s *Server) SetDownloadRate(bytesPerSecond int64) {
+	s.mu.Lock()
+	s.rate = bytesPerSecond
+	s.mu.Unlock()
+}
+
+// LastStream is the query of the last stream or download request, without the login.
+func (s *Server) LastStream() url.Values {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.lastStream
 }
 
 // artAlbum maps a coverArt id (album, song, artist or playlist id) to the

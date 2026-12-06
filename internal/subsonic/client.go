@@ -14,6 +14,7 @@ import (
 	"fmt"
 	"html"
 	"io"
+	"net"
 	"net/http"
 	"net/url"
 	"slices"
@@ -70,6 +71,19 @@ type Error struct {
 }
 
 func (e *Error) Error() string { return e.Message }
+
+// Unreachable is a request that never got an answer from the server (no network, the server down, a proxy in
+// front of it answering 502/503/504). Its message never holds the URL.
+type Unreachable struct{ Cause string }
+
+func (e *Unreachable) Error() string { return "couldn't reach the server: " + e.Cause }
+
+// IsUnreachable reports whether err means the server couldn't be reached (as opposed to the server answering
+// with an error).
+func IsUnreachable(err error) bool {
+	var e *Unreachable
+	return errors.As(err, &e)
+}
 
 // IsAuth reports whether err is the server refusing the login.
 func IsAuth(err error) bool {
@@ -166,13 +180,19 @@ func (c *Client) call(ctx context.Context, endpoint string, extra url.Values, ou
 	resp, err := c.http.Do(req)
 	if err != nil {
 		// the URL in a *url.Error carries the token: keep only the cause
+		if ctx.Err() != nil {
+			return ctx.Err()
+		}
 		var ue *url.Error
 		if errors.As(err, &ue) {
-			return fmt.Errorf("couldn't reach the server: %w", ue.Err)
+			return &Unreachable{Cause: ue.Err.Error()}
 		}
-		return err
+		return &Unreachable{Cause: "network error"}
 	}
 	defer resp.Body.Close()
+	if resp.StatusCode == http.StatusBadGateway || resp.StatusCode == http.StatusServiceUnavailable || resp.StatusCode == http.StatusGatewayTimeout {
+		return &Unreachable{Cause: fmt.Sprintf("HTTP %d", resp.StatusCode)}
+	}
 	if resp.StatusCode != http.StatusOK {
 		return &Error{Code: -resp.StatusCode, Message: fmt.Sprintf("The server answered HTTP %d", resp.StatusCode)}
 	}
@@ -263,6 +283,8 @@ type Song struct {
 	Starred     bool     `json:"starred"`
 	ISRC        []string `json:"isrc"`
 	MBID        string   `json:"musicBrainzId"`
+	Size        int64    `json:"size"`    // bytes of the original file (0: not given)
+	BitRate     int      `json:"bitRate"` // kbit/s of the original (0: not given)
 }
 
 // Album is an album.
@@ -318,13 +340,15 @@ type rawSong struct {
 	Starred     string          `json:"starred"`
 	ISRC        json.RawMessage `json:"isrc"`
 	MBID        string          `json:"musicBrainzId"`
+	Size        int64           `json:"size"`
+	BitRate     int             `json:"bitRate"`
 }
 
 func (r rawSong) song() Song {
 	s := Song{ID: r.ID, Title: txt(r.Title), Artist: txt(r.Artist), ArtistID: r.ArtistID, Album: txt(r.Album),
 		AlbumID: r.AlbumID, AlbumArtist: txt(r.AlbumArtist), Duration: r.Duration, Track: r.Track, Disc: r.Disc,
 		Year: r.Year, Genre: txt(r.Genre), CoverArt: r.CoverArt, Suffix: r.Suffix, ContentType: r.ContentType,
-		Starred: r.Starred != "", MBID: r.MBID}
+		Starred: r.Starred != "", MBID: r.MBID, Size: r.Size, BitRate: r.BitRate}
 	var list []string
 	var one string
 	if json.Unmarshal(r.ISRC, &list) == nil {
@@ -599,7 +623,10 @@ func (c *Client) Cover(ctx context.Context, id string, size int) ([]byte, string
 	req.Header.Set("User-Agent", userAgent)
 	resp, err := c.http.Do(req)
 	if err != nil {
-		return nil, "", errors.New("couldn't reach the server")
+		if ctx.Err() != nil { // given up by the caller (the page scrolled on): says nothing about the server
+			return nil, "", ctx.Err()
+		}
+		return nil, "", &Unreachable{Cause: "network error"}
 	}
 	defer resp.Body.Close()
 	data, err := io.ReadAll(io.LimitReader(resp.Body, 16<<20))
@@ -682,3 +709,77 @@ func (c *Client) CreatePlaylist(ctx context.Context, name string, songIDs ...str
 	r.Playlist.Name = txt(r.Playlist.Name)
 	return r.Playlist, nil
 }
+
+// OpenDownload asks for a song's file to keep: the original through `download`, or with format (such as "mp3" or
+// "opus") a copy made by the server through `stream` with format and maxBitRate (kbps; 0 the server's choice).
+// from > 0 asks for the rest of the file from that byte, with ifRange (an ETag or Last-Modified value from the
+// first answer) so a file that changed on the server comes back whole (200) instead of as a part (206). The caller
+// closes the body. An answer that is a Subsonic error comes back as *Error.
+func (c *Client) OpenDownload(ctx context.Context, id, format string, kbps int, from int64, ifRange string) (*http.Response, error) {
+	q := url.Values{"id": {id}}
+	ep := "download"
+	if format != "" {
+		ep = "stream"
+		q.Set("format", format)
+		if kbps > 0 {
+			q.Set("maxBitRate", strconv.Itoa(kbps))
+		}
+	}
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, c.URL(ep, q), nil)
+	if err != nil {
+		return nil, errors.New("bad request")
+	}
+	req.Header.Set("User-Agent", userAgent)
+	if from > 0 {
+		req.Header.Set("Range", fmt.Sprintf("bytes=%d-", from))
+		if ifRange != "" {
+			req.Header.Set("If-Range", ifRange)
+		}
+	}
+	resp, err := downloadHTTP.Do(req)
+	if err != nil {
+		if ctx.Err() != nil {
+			return nil, ctx.Err()
+		}
+		var ue *url.Error
+		if errors.As(err, &ue) {
+			return nil, &Unreachable{Cause: ue.Err.Error()}
+		}
+		return nil, &Unreachable{Cause: "network error"}
+	}
+	switch {
+	case resp.StatusCode == http.StatusBadGateway || resp.StatusCode == http.StatusServiceUnavailable || resp.StatusCode == http.StatusGatewayTimeout:
+		resp.Body.Close()
+		return nil, &Unreachable{Cause: fmt.Sprintf("HTTP %d", resp.StatusCode)}
+	case resp.StatusCode != http.StatusOK && resp.StatusCode != http.StatusPartialContent:
+		resp.Body.Close()
+		return nil, &Error{Code: -resp.StatusCode, Message: fmt.Sprintf("The server answered HTTP %d", resp.StatusCode)}
+	}
+	if ct := resp.Header.Get("Content-Type"); strings.HasPrefix(ct, "application/json") || strings.HasPrefix(ct, "text/xml") {
+		defer resp.Body.Close()
+		body, _ := io.ReadAll(io.LimitReader(resp.Body, 1<<20))
+		var env struct {
+			R struct {
+				Error *struct {
+					Code    int    `json:"code"`
+					Message string `json:"message"`
+				} `json:"error"`
+			} `json:"subsonic-response"`
+		}
+		if json.Unmarshal(body, &env) == nil && env.R.Error != nil {
+			return nil, &Error{Code: env.R.Error.Code, Message: env.R.Error.Message}
+		}
+		return nil, &Error{Code: -1, Message: "The server sent no file"}
+	}
+	return resp, nil
+}
+
+// downloadHTTP has no overall time limit (a large file takes as long as it takes), only for connecting and for
+// the answer's headers.
+var downloadHTTP = &http.Client{Transport: &http.Transport{
+	Proxy:                 http.ProxyFromEnvironment,
+	DialContext:           (&net.Dialer{Timeout: 15 * time.Second, KeepAlive: 30 * time.Second}).DialContext,
+	TLSHandshakeTimeout:   15 * time.Second,
+	ResponseHeaderTimeout: 60 * time.Second,
+	MaxIdleConnsPerHost:   4,
+}}

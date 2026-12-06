@@ -1,6 +1,9 @@
 // Command mockserver runs the mock Subsonic server with its made-up library.
 //
-//	go run ./tools/mockserver [-addr 127.0.0.1:4533] [-data dir]
+//	go run ./tools/mockserver [-addr 127.0.0.1:4533] [-data dir] [-shared] [-rate bytes/s]
+//
+// -shared makes "Everything Five Times" another user's public playlist (for the "Show playlists shared by others"
+// switch).
 package main
 
 import (
@@ -22,12 +25,18 @@ import (
 func main() {
 	addr := flag.String("addr", "127.0.0.1:4533", "address to listen on")
 	data := flag.String("data", defaultDataDir(), "folder for the generated audio and artwork")
+	shared := flag.Bool("shared", false, "make one playlist another user's")
+	rate := flag.Int64("rate", 0, "serve stream and download answers at this many bytes a second (0: full speed)")
 	flag.Parse()
 
 	start := time.Now()
 	srv, err := mocksubsonic.New(*data)
 	if err != nil {
 		log.Fatalf("mockserver: %v", err)
+	}
+	srv.SetDownloadRate(*rate)
+	if *shared {
+		srv.SetPlaylistOwner("pl-4", "someone-else")
 	}
 	log.Printf("library ready in %s (data in %s)", time.Since(start).Round(time.Millisecond), *data)
 
