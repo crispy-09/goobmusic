@@ -2,13 +2,15 @@
 // Go announces every change with "music:changed" (data: what changed); the page then asks for that part again.
 // The position is never polled: Go sends `position` at `positionAt` (Unix ms) and the page runs the clock itself.
 import { Events } from '@wailsio/runtime'
+import { toast } from '@goobkit/ui'
 import { Music } from '../../bindings/goobmusic/index.js'
 import { forgetLibrary } from './library.svelte.js'
+import { errorText } from './util.js'
 
 export const music = $state({
   ready: false,
-  account: { signedIn: false, server: '', user: '' },
-  np: { playback: 'stopped', song: null, uid: 0, index: -1, position: 0, positionAt: 0, duration: 0, rate: 1, shuffle: false, repeat: 'off', canNext: false, canPrevious: false },
+  account: { signedIn: false, server: '', user: '', insecure: false },
+  np: { playback: 'stopped', song: null, uid: 0, index: -1, position: 0, positionAt: 0, duration: 0, rate: 1, shuffle: false, repeat: 'off', canNext: false, canPrevious: false, problem: '' },
   queue: { revision: 0, index: -1, items: [], shuffle: false, repeat: 'off' },
   lyrics: { uid: 0, loading: false, lyrics: null },
   source: { serving: false, problem: '', consumers: [] },
@@ -26,15 +28,18 @@ function positionNow() {
   return Math.max(0, p)
 }
 
+// The loop runs only while playing and while the page can be seen: a hidden window or panel doesn't draw, so its
+// clock is brought up to date when it is shown again.
 let frame = 0
 function tick() {
   clock.pos = positionNow()
-  frame = music.np.playback === 'playing' ? requestAnimationFrame(tick) : 0
+  frame = music.np.playback === 'playing' && !document.hidden ? requestAnimationFrame(tick) : 0
 }
 function kick() {
   cancelAnimationFrame(frame)
   tick()
 }
+document.addEventListener('visibilitychange', kick)
 
 // Each part is fetched again on its event; a newer answer wins over a slower older one.
 const seq = {}
@@ -100,10 +105,31 @@ export const player = {
     return Music.PlaySongs(songs, shuffle ? Math.floor(Math.random() * songs.length) : 0)
   },
   enqueue: (songs, next) => Music.Enqueue(songs, next),
-  jumpTo: (i) => Music.JumpTo(i),
-  move: (from, to) => Music.MoveItem(from, to),
-  remove: (i) => Music.RemoveItem(i),
+  // Queue edits name the item by its uid (music.queue.items[].uid), not its row.
+  jumpTo: (uid) => Music.JumpTo(uid),
+  move: (uid, to) => Music.MoveItem(uid, to),
+  remove: (uid) => Music.RemoveItem(uid),
+  /** Empties the queue and returns what it held, for restore() (Undo). */
   clear: () => Music.ClearQueue(),
+  restore: (saved) => Music.RestoreQueue(saved),
 }
+
+/** Runs a command; if it fails, says so in a toast (a short sentence, never the raw error). */
+export async function attempt(fn, fallback = "Couldn't do that. Try again.") {
+  try {
+    await fn()
+    return true
+  } catch (e) {
+    toast(errorText(e, fallback), { tone: 'error' })
+    return false
+  }
+}
+
+/** Adds songs to the queue (next, or at the end) and confirms it. */
+export const enqueue = (songs, next) =>
+  attempt(async () => {
+    await Music.Enqueue(songs, next)
+    toast(next ? 'Plays next' : 'Added to the queue', { tone: 'success' })
+  }, "Couldn't add to the queue.")
 
 export const isCurrent = (song) => !!song && music.np.song?.id === song.id

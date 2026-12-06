@@ -1,32 +1,21 @@
-<!-- What is playing: big artwork, title, artist and album, and the lyrics beside it. -->
+<!--
+  What is playing: big artwork, title, artist and album, and the lyrics beside it ("Show lyrics" setting). When
+  playback stopped because of a problem, it is said under the title; Play tries again.
+-->
 <script>
-  import { IconButton, toast } from '@goobkit/ui'
-  import { Music } from '../../bindings/goobmusic/index.js'
-  import Heart from '@lucide/svelte/icons/heart'
+  import { tooltip } from '@goobkit/ui'
   import AudioLines from '@lucide/svelte/icons/audio-lines'
   import PaneHeader from '../components/PaneHeader.svelte'
   import Cover from '../components/Cover.svelte'
   import Lyrics from '../components/Lyrics.svelte'
   import Empty from '../components/Empty.svelte'
+  import LikeButton from '../components/LikeButton.svelte'
   import { music } from '../lib/music.svelte.js'
-  import { likes, isLiked, forget } from '../lib/library.svelte.js'
+  import { settings } from '../lib/settings.svelte.js'
   import { open as openPage } from '../lib/nav.svelte.js'
-  import { errorText } from '../lib/util.js'
 
   const song = $derived(music.np.song)
-
-  async function toggleLike() {
-    const s = song
-    const on = !isLiked(s)
-    likes[s.id] = on
-    try {
-      await Music.SetLiked(s.id, on)
-      forget('liked')
-    } catch (e) {
-      likes[s.id] = !on
-      toast(errorText(e, "Couldn't change that. Try again."), { tone: 'error' })
-    }
-  }
+  const problem = $derived(music.np.problem)
 </script>
 
 <div class="page">
@@ -34,12 +23,12 @@
   {#if !song}
     <Empty icon={AudioLines} title="Nothing playing" text="Pick an album, a playlist or a song to start." />
   {:else}
-    <div class="body">
+    <div class="body" class:solo={!settings.lyrics}>
       <section class="now">
         <div class="art"><Cover id={song.coverArt} size="100%" px={900} radius="var(--radius-xl)" /></div>
         <div class="text">
           <div class="titles">
-            <h2 class="gk-selectable" title={song.title}>{song.title || 'Untitled'}</h2>
+            <h2 class="gk-selectable" use:tooltip={song.title}>{song.title || 'Untitled'}</h2>
             {#if song.artist}
               {#if song.artistId}
                 <button type="button" class="link" onclick={() => openPage({ kind: 'artist', id: song.artistId, title: song.artist })}>{song.artist}</button>
@@ -50,11 +39,12 @@
                 <button type="button" class="link sub" onclick={() => openPage({ kind: 'album', id: song.albumId, title: song.album })}>{song.album}</button>
               {:else}<span class="sub">{song.album}</span>{/if}
             {/if}
+            {#if problem}<p class="problem" role="status">{problem}</p>{/if}
           </div>
-          <IconButton icon={Heart} label={isLiked(song) ? 'Unlike' : 'Like'} pressed={isLiked(song)} onclick={toggleLike} />
+          <LikeButton {song} />
         </div>
       </section>
-      <section class="words"><Lyrics /></section>
+      {#if settings.lyrics}<section class="words"><Lyrics /></section>{/if}
     </div>
   {/if}
 </div>
@@ -66,7 +56,6 @@
   .art { width: 100%; max-width: 360px; }
   .art :global(.cover) { box-shadow: var(--shadow-md); }
   .text { display: flex; align-items: flex-start; gap: var(--space-4); min-width: 0; }
-  .text :global(.gk-icon-button.on svg) { fill: currentColor; }
   .titles { flex: 1; min-width: 0; display: flex; flex-direction: column; gap: 2px; }
   h2 {
     margin: 0; font-size: var(--text-xl); font-weight: var(--weight-semibold); line-height: var(--leading-tight);
@@ -80,6 +69,9 @@
   .link.sub { color: var(--text-2); }
   .link:hover { text-decoration: underline; }
   .sub { color: var(--text-2); }
+  .problem { margin: var(--space-3) 0 0; font-size: var(--text-md); color: var(--text-2); line-height: var(--leading-tight); }
+  /* Lyrics turned off: the artwork and titles stand alone, centred. */
+  .body.solo { grid-template-columns: minmax(220px, 360px); justify-content: center; }
   .words { position: relative; min-width: 0; min-height: 0; overflow: hidden; display: flex; flex-direction: column; }
   .words > :global(.lyrics) { position: absolute; inset: 0; height: auto; }
   .words :global(.lyrics.synced) {

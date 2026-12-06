@@ -1,9 +1,13 @@
 <!--
   The bar along the bottom of the main window: what is playing, the transport buttons with shuffle and repeat, the
-  seek bar with times, and the volume (the "volume" setting, which the player follows).
+  seek bar with times, and the volume (the "volume" setting, which the player follows). When playback stopped
+  because of a problem, the problem takes the artist's line; Play tries again. A song of unknown length shows
+  "--:--" and can't be seeked.
+  Built from GoobKit's IconButton, Slider and tooltip: GoobKit's Transport has no horizontal bar layout, shuffle,
+  repeat or volume yet (docs/feedback.md says what it would need to replace this).
 -->
 <script>
-  import { IconButton, Slider, formatTime } from '@goobkit/ui'
+  import { IconButton, Slider, formatTime, tooltip } from '@goobkit/ui'
   import Play from '@lucide/svelte/icons/play'
   import Pause from '@lucide/svelte/icons/pause'
   import SkipBack from '@lucide/svelte/icons/skip-back'
@@ -24,6 +28,7 @@
   const song = $derived(np.song)
   const playing = $derived(np.playback === 'playing' || np.playback === 'buffering')
   const duration = $derived(np.duration || song?.duration || 0)
+  const problem = $derived(np.problem)
 
   let scrubbing = $state(null)
   const shown = $derived(scrubbing ?? clock.pos)
@@ -55,8 +60,12 @@
         <Cover id={song.coverArt} size={44} px={100} />
       </button>
       <div class="text">
-        <span class="title" title={song.title}>{song.title || 'Untitled'}</span>
-        <span class="artist" title={song.artist}>{song.artist}</span>
+        <span class="title" use:tooltip={song.title}>{song.title || 'Untitled'}</span>
+        {#if problem}
+          <span class="artist problem" role="status" use:tooltip={problem}>{problem}</span>
+        {:else}
+          <span class="artist" use:tooltip={song.artist}>{song.artist}</span>
+        {/if}
       </div>
     {:else}
       <Cover size={44} />
@@ -79,18 +88,18 @@
       <IconButton icon={np.repeat === 'one' ? Repeat1 : Repeat} label={repeatLabel} pressed={np.repeat !== 'off'} size="sm" onclick={player.cycleRepeat} />
     </div>
     <div class="seek">
-      <span class="time">{formatTime(shown)}</span>
+      <span class="time">{formatTime(song ? shown : 0)}</span>
       <Slider
         value={shown}
         min={0}
         max={duration || 1}
         label="Position"
-        valueText="{formatTime(shown)} of {formatTime(duration)}"
+        valueText={duration > 0 ? `${formatTime(shown)} of ${formatTime(duration)}` : 'Length unknown'}
         disabled={!song || !duration}
         oninput={(v) => (scrubbing = v)}
         onchange={(v) => { scrubbing = null; player.seek(v) }}
       />
-      <span class="time end">{song ? formatTime(duration) : '0:00'}</span>
+      <span class="time end">{!song ? '0:00' : duration > 0 ? formatTime(duration) : '--:--'}</span>
     </div>
   </div>
 

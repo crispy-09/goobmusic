@@ -1,21 +1,33 @@
 <!--
-  The current song's lyrics. Synced lyrics follow the clock: the current line is lit and kept in view, and with word
-  timings each word fills in as it is sung. A click on a synced line seeks there. Unsynced lyrics are shown as text.
-  Scrolling by hand pauses the following for a few seconds.
+  The current song's lyrics. Synced lyrics follow the clock: the line being sung is lit and kept in view, and with
+  word timings each word fills in as it is sung. A pause of more than 1.5 s between lines lights nothing until the
+  next line starts (as GoobBar does). A click on a synced line, or Enter on it, seeks there; the lines are one list
+  (one Tab stop, arrow keys move between lines). Unsynced lyrics are shown as text. Scrolling by hand, or moving
+  through the lines with the keys, pauses the following for a few seconds.
+  Settings: "lyricsFollow" (keep the line in view), "lyricsWords" (fill in the words).
 -->
 <script>
+  import { tick, untrack } from 'svelte'
+  import { listNav } from '@goobkit/ui'
   import MicVocal from '@lucide/svelte/icons/mic-vocal'
   import Empty from './Empty.svelte'
   import { music, clock, player } from '../lib/music.svelte.js'
+  import { settings } from '../lib/settings.svelte.js'
+
+  // Only the song (its queue uid) is read from the playback state, so play, pause, seek and buffering changes
+  // don't count as a new song.
+  const uid = $derived(music.np.uid)
+  const hasSong = $derived(!!music.np.song)
+  const duration = $derived(music.np.duration)
 
   const view = $derived(music.lyrics)
-  const ours = $derived(!!music.np.song && view.uid === music.np.uid)
+  const ours = $derived(hasSong && view.uid === uid)
   const lyrics = $derived(ours ? view.lyrics : null)
   const lines = $derived(lyrics?.lines ?? [])
   const synced = $derived(!!lyrics?.synced && lines.length > 0)
 
-  // The line being sung: the last one that has started.
-  const current = $derived.by(() => {
+  // The last line that has started (-1 before the first): where the view follows to.
+  const at = $derived.by(() => {
     if (!synced) return -1
     const pos = clock.pos
     let lo = 0, hi = lines.length - 1, found = -1
@@ -26,20 +38,36 @@
     return found
   })
 
+  // The line lit: the one that has started, unless it has ended and the next starts more than 1.5 s later (or
+  // the song ends that much later); then nothing is lit until the next line.
+  const active = $derived.by(() => {
+    if (at < 0) return -1
+    const line = lines[at]
+    if (typeof line.end === 'number' && clock.pos >= line.end) {
+      const next = lines[at + 1]?.t ?? (duration > 0 ? duration : Infinity)
+      if (next - line.end > 1.5) return -1
+    }
+    return at
+  })
+
   let scroller = $state()
   let heldUntil = 0
   const hold = () => (heldUntil = Date.now() + 4000)
+  // The scroll box last positioned: a new one (lyrics just shown) jumps to the line instead of gliding.
+  let placed = null
 
   function follow(smooth) {
-    if (!scroller || current < 0 || Date.now() < heldUntil) return
-    const el = scroller.querySelector(`[data-line="${current}"]`)
-    if (!el) return
-    const top = el.offsetTop - scroller.clientHeight * 0.38 + el.offsetHeight / 2
-    scroller.scrollTo({ top: Math.max(0, top), behavior: smooth ? 'smooth' : 'auto' })
+    if (!scroller || !settings.lyricsFollow || Date.now() < heldUntil) return
+    const glide = smooth && placed === scroller
+    placed = scroller
+    const el = at >= 0 ? scroller.querySelector(`[data-line="${at}"]`) : null
+    const top = el ? el.offsetTop - scroller.clientHeight * 0.38 + el.offsetHeight / 2 : 0
+    scroller.scrollTo({ top: Math.max(0, top), behavior: glide ? 'smooth' : 'auto' })
   }
-  $effect(() => { current; follow(true) })
-  // A new song starts at the top.
-  $effect(() => { music.np.uid; heldUntil = 0; scroller?.scrollTo(0, 0) })
+  // Follow the line as it changes, and as soon as the lyrics are shown (opening Now Playing mid-song).
+  $effect(() => { at; scroller; untrack(() => follow(true)) })
+  // A new song: following starts again.
+  $effect(() => { uid; untrack(() => { heldUntil = 0; follow(false) }) })
 
   // How far a word has been sung, 0..1.
   function fill(words, j, line, next) {
@@ -49,13 +77,25 @@
     return Math.min(1, Math.max(0, p))
   }
 
-  function seek(line) {
+  async function seek(line) {
     heldUntil = 0
-    player.seek(line.t)
+    await player.seek(line.t)
+    await tick()
+    follow(true)
+  }
+
+  // The line that takes Tab: the one last moved to with the keys, else the line being sung.
+  let focusLine = $state(-1)
+  $effect(() => { uid; focusLine = -1 })
+  const tabLine = $derived(focusLine >= 0 && focusLine < lines.length ? focusLine : Math.max(0, at))
+
+  function lineKey(e, line) {
+    if (e.key === 'Enter' || e.key === ' ') { e.preventDefault(); seek(line) }
+    else if (['ArrowUp', 'ArrowDown', 'Home', 'End'].includes(e.key)) hold()
   }
 </script>
 
-{#if !music.np.song}
+{#if !hasSong}
   <Empty icon={MicVocal} text="Lyrics show up here while a song plays." />
 {:else if !ours || view.loading}
   <Empty text="Looking for lyrics…" delay={800} />
@@ -65,27 +105,31 @@
   <!-- svelte-ignore a11y_no_static_element_interactions (scrolling by hand only pauses the following) -->
   <div class="lyrics gk-scroll" class:synced bind:this={scroller} onwheel={hold} ontouchmove={hold}>
     {#if synced}
-      <div class="lines">
+      <div class="lines" role="listbox" aria-label="Lyrics" use:listNav={{ select: false }}>
         {#each lines as line, i}
-          {@const st = i === current ? 'now' : i < current ? 'past' : 'next'}
-          <button
-            type="button"
+          {@const st = i === active ? 'now' : i <= at ? 'past' : 'next'}
+          {@const words = st === 'now' && settings.lyricsWords && line.words?.length ? line.words : null}
+          <div
             class="line {st}"
+            role="option"
+            tabindex={i === tabLine ? 0 : -1}
             data-line={i}
-            aria-current={st === 'now' ? 'true' : undefined}
+            aria-selected={st === 'now'}
             onclick={() => seek(line)}
+            onkeydown={(e) => lineKey(e, line)}
+            onfocus={() => (focusLine = i)}
           >
-            {#if st === 'now' && line.words?.length}
-              {#each line.words as w, j}<span class="word" style="--p: {fill(line.words, j, line, lines[i + 1]) * 100}%">{w.text}</span>{/each}
+            {#if words}
+              {#each words as w, j}<span class="word" style="--p: {fill(words, j, line, lines[i + 1]) * 100}%">{w.text}</span>{/each}
             {:else}
               {line.text || '♪'}
             {/if}
-          </button>
+          </div>
         {/each}
       </div>
     {:else}
       <div class="plain gk-selectable">
-        {#each lines as line}<p>{line.text || ' '}</p>{/each}
+        {#each lines as line}<p>{line.text || ' '}</p>{/each}
       </div>
     {/if}
     {#if lyrics?.credit}<p class="credit">{lyrics.credit}</p>{/if}
@@ -95,19 +139,20 @@
 <style>
   .lyrics { position: relative; height: 100%; padding: 30% var(--space-4) 50%; scrollbar-width: none; }
   .lyrics::-webkit-scrollbar { display: none; }
-  .lines { display: flex; flex-direction: column; gap: var(--space-2); }
+  .lines { display: flex; flex-direction: column; gap: var(--space-2); outline: none; }
+  /* Lines not being sung use --text-2 (at least 4.5:1 on the window in both themes), so they stay readable; the
+     line being sung is --text. */
   .line {
-    display: block; width: 100%; text-align: left; border: none; background: none; border-radius: var(--radius-md);
+    display: block; width: 100%; text-align: left; border-radius: var(--radius-md); cursor: default;
     padding: var(--space-3) var(--space-4); font-size: 22px; line-height: 1.3; font-weight: var(--weight-semibold);
-    color: var(--text-3); overflow-wrap: anywhere; white-space: pre-wrap;
-    transition: color var(--duration-slow), opacity var(--duration-slow);
+    color: var(--text-2); overflow-wrap: anywhere; white-space: pre-wrap;
+    transition: color var(--duration-slow);
   }
   .line:hover { background: var(--hover); }
-  .line.past { color: var(--text-2); opacity: 0.6; }
   .line.now { color: var(--text); }
   .word {
     color: transparent; -webkit-background-clip: text; background-clip: text;
-    background-image: linear-gradient(90deg, var(--text) var(--p), var(--text-3) var(--p));
+    background-image: linear-gradient(90deg, var(--text) var(--p), var(--text-2) var(--p));
   }
   .plain { font-size: var(--text-lg); line-height: 1.6; color: var(--text); padding: 0 var(--space-4); }
   .plain p { margin: 0; overflow-wrap: anywhere; }

@@ -4,13 +4,14 @@
   import { Music } from '../../bindings/goobmusic/index.js'
   import Disc3 from '@lucide/svelte/icons/disc-3'
   import { music } from '../lib/music.svelte.js'
-  import { errorText } from '../lib/util.js'
+  import { errorText, insecureText } from '../lib/util.js'
 
   let server = $state(music.account.server || '')
   let user = $state(music.account.user || '')
   let password = $state('')
   let busy = $state(false)
   let error = $state('')
+  const insecure = $derived(/^http:\/\//i.test(server.trim()))
 
   async function submit(e) {
     e.preventDefault()
@@ -34,6 +35,7 @@
     <h1>Sign in to your music server</h1>
     <p class="lead">GoobMusic plays your Navidrome or Subsonic library.</p>
     <TextField label="Server" placeholder="https://music.example.com" bind:value={server} inputmode="url" disabled={busy} />
+    {#if insecure}<Notice tone="warning">{insecureText}</Notice>{/if}
     <TextField label="User" bind:value={user} disabled={busy} />
     <TextField label="Password" type="password" bind:value={password} disabled={busy} />
     {#if error}<Notice tone="error">{error}</Notice>{/if}

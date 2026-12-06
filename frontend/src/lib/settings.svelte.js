@@ -12,6 +12,9 @@ export const defaults = {
   gapless: true, // start the next song with no gap
   scrobble: true, // report plays to the server
   shareNowPlaying: true, // serve as a media source for GoobBar and GoobLink
+  lyrics: true, // show lyrics in Now Playing
+  lyricsFollow: true, // keep the line being sung in view
+  lyricsWords: true, // fill in each word as it is sung (when the lyrics have word timings)
 }
 
 export const settings = $state({ ...defaults })
@@ -19,12 +22,14 @@ export const settings = $state({ ...defaults })
 // Names this window in the changes it sends, so it can ignore their echo.
 const me = crypto.randomUUID()
 
+// The listener comes first, so changes made elsewhere still arrive when reading the stored values fails (the
+// window then starts with the defaults).
 export async function loadSettings() {
-  Object.assign(settings, defaults, await Settings.All())
   Events.On('settings:changed', (e) => {
     const { key, value, from } = e.data ?? {}
     if (from !== me && key in defaults) settings[key] = value
   })
+  Object.assign(settings, defaults, await Settings.All())
 }
 
 // Changes go to Go one after another: each binding call runs on its own goroutine there, so two quick changes

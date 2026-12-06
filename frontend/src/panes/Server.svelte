@@ -1,12 +1,12 @@
 <!-- Settings → Server: who is signed in where, and signing out. -->
 <script>
-  import { SettingsPane, SettingsGroup, SettingsRow, Button, toast } from '@goobkit/ui'
+  import { SettingsPane, SettingsGroup, SettingsRow, Button, Notice, toast, tooltip } from '@goobkit/ui'
   import { Music } from '../../bindings/goobmusic/index.js'
   import LogOut from '@lucide/svelte/icons/log-out'
   import LogIn from '@lucide/svelte/icons/log-in'
   import { music } from '../lib/music.svelte.js'
   import { go } from '../lib/nav.svelte.js'
-  import { errorText } from '../lib/util.js'
+  import { errorText, insecureText } from '../lib/util.js'
 
   let busy = $state(false)
 
@@ -25,9 +25,12 @@
 
 <SettingsPane title="Server">
   {#if music.account.signedIn}
+    {#if music.account.insecure}
+      <Notice tone="warning">{insecureText}</Notice>
+    {/if}
     <SettingsGroup title="Account" footer="Signing out stops playback, empties the queue and removes the login from this computer.">
-      <SettingsRow title="User"><span class="value" title={music.account.user}>{music.account.user}</span></SettingsRow>
-      <SettingsRow title="Server"><span class="value gk-selectable" title={music.account.server}>{music.account.server}</span></SettingsRow>
+      <SettingsRow title="User"><span class="value" use:tooltip={music.account.user}>{music.account.user}</span></SettingsRow>
+      <SettingsRow title="Server"><span class="value gk-selectable" use:tooltip={music.account.server}>{music.account.server}</span></SettingsRow>
       <SettingsRow title="Sign out of this server">
         <Button size="sm" icon={LogOut} disabled={busy} onclick={signOut}>Sign out</Button>
       </SettingsRow>

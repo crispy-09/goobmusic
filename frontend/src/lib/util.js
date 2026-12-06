@@ -30,6 +30,9 @@ export function errorText(e, fallback = 'Something went wrong. Try again.') {
   return /[.!?]$/.test(m) ? m : m + '.'
 }
 
+/** Said wherever the server is reached over plain http. */
+export const insecureText = 'This server is reached without encryption (http), so your login can be read on the network.'
+
 /** Whether a key press is typing (in a field), so app shortcuts leave it alone. */
 export function isTyping(e) {
   const t = e.target

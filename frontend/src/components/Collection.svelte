@@ -1,6 +1,6 @@
 <!-- An album or playlist page: the header with cover, title, artist and counts, Play and Shuffle, then the songs. -->
 <script>
-  import { Button, Notice, toast } from '@goobkit/ui'
+  import { Button, Notice, toast, tooltip } from '@goobkit/ui'
   import { Music } from '../../bindings/goobmusic/index.js'
   import Play from '@lucide/svelte/icons/play'
   import Shuffle from '@lucide/svelte/icons/shuffle'
@@ -61,7 +61,7 @@
         <Cover id={head?.coverArt} size={176} px={400} radius="var(--radius-lg)" />
         <div class="info">
           <span class="kind">{kind === 'album' ? 'Album' : 'Playlist'}</span>
-          <h2 class="gk-selectable" title={head?.name}>{head?.name || title || 'Untitled'}</h2>
+          <h2 class="gk-selectable" use:tooltip={head?.name ?? ''}>{head?.name || title || 'Untitled'}</h2>
           {#if kind === 'album' && head?.artist}
             {#if head.artistId}
               <button type="button" class="artist" onclick={() => openPage({ kind: 'artist', id: head.artistId, title: head.artist })}>{head.artist}</button>

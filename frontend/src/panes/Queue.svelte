@@ -1,22 +1,42 @@
 <!--
-  The queue: the song playing is marked; click a song to play it, drag to reorder (or Alt+↑/↓), remove one, or
-  clear the whole queue.
+  The queue: the song playing is marked; click a song to play it, drag to reorder (or Alt+↑/↓), remove one (the ×
+  button, Delete or Backspace), or clear the whole queue (with Undo). Edits name the song by its queue uid, so an
+  edit can't land on another song when the queue changed meanwhile.
 -->
 <script>
+  import { tick } from 'svelte'
   import { ListRow, IconButton, listNav, formatTime, toast } from '@goobkit/ui'
   import Trash2 from '@lucide/svelte/icons/trash-2'
   import X from '@lucide/svelte/icons/x'
   import ListOrdered from '@lucide/svelte/icons/list-ordered'
-  import AudioLines from '@lucide/svelte/icons/audio-lines'
   import PaneHeader from '../components/PaneHeader.svelte'
-  import Cover from '../components/Cover.svelte'
+  import CoverPlaying from '../components/CoverPlaying.svelte'
   import Empty from '../components/Empty.svelte'
-  import { music, player } from '../lib/music.svelte.js'
+  import { music, player, attempt } from '../lib/music.svelte.js'
   import { plural, longDuration } from '../lib/util.js'
 
   const items = $derived(music.queue.items ?? [])
   const index = $derived(music.queue.index)
+  const playing = $derived(music.np.playback === 'playing' || music.np.playback === 'buffering')
   const left = $derived(items.slice(Math.max(0, index)).reduce((t, it) => t + (it.song.duration || 0), 0))
+
+  // Keyboard focus that should land on a row once the queue has been fetched again after an edit (moving a row
+  // re-inserts it, which takes focus away).
+  let list = $state()
+  let refocus = null
+  const focusRow = (uid) => list?.querySelector(`[data-uid="${uid}"]`)?.focus()
+  $effect(() => {
+    const rev = music.queue.revision
+    if (refocus && rev !== refocus.rev) {
+      const uid = refocus.uid
+      refocus = null
+      tick().then(() => focusRow(uid))
+    }
+  })
+  function keepFocus(uid) {
+    refocus = uid == null ? null : { uid, rev: music.queue.revision }
+    if (uid != null) focusRow(uid)
+  }
 
   // Dragging: the row taken and the gap it would drop into (0..n, "before row g").
   let dragFrom = $state(-1)
@@ -39,32 +59,45 @@
     e.preventDefault()
     const from = dragFrom, g = gap
     dragEnd()
-    if (g < 0) return
+    if (g < 0 || !items[from]) return
     const to = g > from ? g - 1 : g
-    if (to !== from) move(from, to)
+    if (to !== from) move(items[from].uid, to, false)
   }
   function dragEnd() {
     dragFrom = -1
     gap = -1
   }
 
-  async function move(from, to) {
-    await player.move(from, to)
-    // Keep keyboard focus on the moved song.
-    requestAnimationFrame(() => document.querySelector(`.queue [data-i="${to}"]`)?.focus())
+  async function move(uid, to, focus = true) {
+    if (focus) keepFocus(uid)
+    if (!(await attempt(() => player.move(uid, to), "Couldn't move that song."))) refocus = null
   }
 
-  function rowKey(e, i) {
+  async function remove(i, focus) {
+    const it = items[i]
+    if (!it) return
+    // Focus goes to the next song, or the one before when it was the last.
+    if (focus) keepFocus((items[i + 1] ?? items[i - 1])?.uid)
+    if (!(await attempt(() => player.remove(it.uid), "Couldn't remove that song."))) refocus = null
+  }
+
+  const jump = (it) => attempt(() => player.jumpTo(it.uid), "Couldn't play that song.")
+
+  function rowKey(e, it, i) {
     if (e.target !== e.currentTarget) return
-    if (e.key === 'Enter') { e.preventDefault(); player.jumpTo(i) }
-    else if (e.altKey && e.key === 'ArrowUp' && i > 0) { e.preventDefault(); e.stopPropagation(); move(i, i - 1) }
-    else if (e.altKey && e.key === 'ArrowDown' && i < items.length - 1) { e.preventDefault(); e.stopPropagation(); move(i, i + 1) }
-    else if (e.key === 'Delete' || e.key === 'Backspace') { e.preventDefault(); player.remove(i) }
+    if (e.key === 'Enter') { e.preventDefault(); jump(it) }
+    else if (e.altKey && e.key === 'ArrowUp' && i > 0) { e.preventDefault(); e.stopPropagation(); move(it.uid, i - 1) }
+    else if (e.altKey && e.key === 'ArrowDown' && i < items.length - 1) { e.preventDefault(); e.stopPropagation(); move(it.uid, i + 1) }
+    else if (e.key === 'Delete' || e.key === 'Backspace') { e.preventDefault(); remove(i, true) }
   }
 
   async function clear() {
-    await player.clear()
-    toast('Queue cleared')
+    let saved
+    if (!(await attempt(async () => (saved = await player.clear()), "Couldn't clear the queue."))) return
+    toast('Queue cleared', {
+      action: 'Undo',
+      onaction: () => attempt(() => player.restore(saved), "Couldn't bring the queue back."),
+    })
   }
 </script>
 
@@ -77,7 +110,16 @@
   </PaneHeader>
   <div class="scroll gk-scroll">
     {#if items.length}
-      <div class="queue" role="listbox" tabindex="0" aria-label="Queue" use:listNav={{ select: false }} ondragover={(e) => dragFrom >= 0 && e.preventDefault()} ondrop={drop}>
+      <div
+        class="queue"
+        role="listbox"
+        tabindex="0"
+        aria-label="Queue"
+        bind:this={list}
+        use:listNav={{ select: false }}
+        ondragover={(e) => dragFrom >= 0 && e.preventDefault()}
+        ondrop={drop}
+      >
         {#each items as it, i (it.uid)}
           {@const current = i === index}
           <ListRow
@@ -85,26 +127,22 @@
             subtitle={it.song.artist}
             meta={it.song.duration ? formatTime(it.song.duration) : ''}
             selected={current}
-            onclick={() => player.jumpTo(i)}
-            onkeydown={(e) => rowKey(e, i)}
+            onclick={() => jump(it)}
+            onkeydown={(e) => rowKey(e, it, i)}
             draggable="true"
             ondragstart={(e) => dragStart(e, i)}
             ondragover={(e) => dragOver(e, i)}
             ondragend={dragEnd}
-            data-i={i}
+            data-uid={it.uid}
             data-played={i < index || undefined}
             data-dragging={i === dragFrom || undefined}
             data-gap={gap === i && dragFrom >= 0 ? 'before' : gap === i + 1 && i === items.length - 1 && dragFrom >= 0 ? 'after' : undefined}
-            aria-label="{it.song.title}{current ? ', playing' : ''}"
           >
             {#snippet leading()}
-              <div class="art">
-                <Cover id={it.song.coverArt} size={36} px={80} />
-                {#if current}<span class="on-art"><AudioLines size={16} strokeWidth={2.25} aria-hidden="true" /></span>{/if}
-              </div>
+              <CoverPlaying id={it.song.coverArt} state={current ? (playing ? 'Playing' : 'Paused') : ''} />
             {/snippet}
             {#snippet trailing()}
-              <IconButton icon={X} label="Remove from the queue" size="sm" onclick={(e) => { e.stopPropagation(); player.remove(i) }} />
+              <IconButton icon={X} label="Remove from the queue" size="sm" onclick={(e) => { e.stopPropagation(); remove(i, false) }} />
             {/snippet}
           </ListRow>
         {/each}
@@ -121,15 +159,12 @@
   .count { font-size: var(--text-md); color: var(--text-2); white-space: nowrap; }
   .queue { display: flex; flex-direction: column; gap: 1px; outline: none; }
   .queue :global(.gk-list-row) { min-height: 48px; padding-top: var(--space-2); padding-bottom: var(--space-2); }
-  .queue :global([data-played]) { opacity: 0.55; }
+  /* Played songs: dimmer text and artwork, still readable (--text-2 is at least 4.5:1). */
+  .queue :global([data-played] .title) { color: var(--text-2); }
+  .queue :global([data-played] .cover) { opacity: 0.6; }
   .queue :global([data-dragging]) { opacity: 0.35; }
   .queue :global([data-gap='before']) { box-shadow: inset 0 2px 0 var(--accent); }
   .queue :global([data-gap='after']) { box-shadow: inset 0 -2px 0 var(--accent); }
-  .art { position: relative; }
-  .on-art {
-    position: absolute; inset: 0; display: grid; place-items: center; border-radius: var(--radius-sm);
-    background: rgba(0, 0, 0, 0.45); color: #fff;
-  }
   .queue :global(.gk-list-row .gk-icon-button) { opacity: 0; }
   .queue :global(.gk-list-row:hover .gk-icon-button), .queue :global(.gk-list-row .gk-icon-button:focus-visible) { opacity: 1; }
 </style>

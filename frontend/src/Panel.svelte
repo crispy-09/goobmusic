@@ -8,7 +8,7 @@
   import AppWindowIcon from '@lucide/svelte/icons/app-window'
   import Power from '@lucide/svelte/icons/power'
   import Cover from './components/Cover.svelte'
-  import { music, clock, player, startMusic } from './lib/music.svelte.js'
+  import { music, clock, player, startMusic, attempt } from './lib/music.svelte.js'
   import { coverURL, spaceBelongsToTarget } from './lib/util.js'
 
   startMusic()
@@ -17,9 +17,7 @@
   const song = $derived(np.song)
   const playing = $derived(np.playback === 'playing' || np.playback === 'buffering')
   const upNext = $derived(
-    (music.queue.items ?? [])
-      .map((it, i) => ({ it, i }))
-      .slice(music.queue.index + 1, music.queue.index + 6),
+    (music.queue.items ?? []).slice(music.queue.index + 1, music.queue.index + 6),
   )
 
   const open = (pane) => Events.Emit('panel:open-main', pane)
@@ -70,17 +68,18 @@
         onprevious={player.previous}
         onseek={(v) => player.seek(v)}
       />
+      {#if np.problem}<p class="problem" role="status">{np.problem}</p>{/if}
     </div>
 
     {#if upNext.length}
       <p class="heading">Up next</p>
       <div class="next gk-scroll" role="listbox" aria-label="Up next" use:listNav={{ select: false }}>
-        {#each upNext as { it, i } (it.uid)}
+        {#each upNext as it (it.uid)}
           <ListRow
             title={it.song.title || 'Untitled'}
             subtitle={it.song.artist}
             meta={it.song.duration ? formatTime(it.song.duration) : ''}
-            onclick={() => player.jumpTo(i)}
+            onclick={() => attempt(() => player.jumpTo(it.uid), "Couldn't play that song.")}
           >
             {#snippet leading()}<Cover id={it.song.coverArt} size={30} px={64} />{/snippet}
           </ListRow>
@@ -102,6 +101,7 @@
   .heading { margin: var(--space-5) var(--space-6) var(--space-2); font-size: var(--text-xs); font-weight: var(--weight-semibold); color: var(--text-2); }
   .next { flex: 1; min-height: 0; padding: 0 var(--space-4) var(--space-4); display: flex; flex-direction: column; gap: 1px; outline: none; }
   .next :global(.gk-list-row) { min-height: 40px; padding-top: var(--space-2); padding-bottom: var(--space-2); }
+  .problem { margin: var(--space-4) 0 0; font-size: var(--text-md); color: var(--text-2); line-height: var(--leading-tight); }
   .quiet { margin: var(--space-6); color: var(--text-2); font-size: var(--text-md); text-align: center; }
   .signed-out { flex: 1; display: flex; flex-direction: column; align-items: center; justify-content: center; gap: var(--space-5); padding: var(--space-7); text-align: center; color: var(--text-2); }
   .signed-out p { margin: 0; }
