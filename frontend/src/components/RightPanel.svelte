@@ -4,7 +4,7 @@
   Escape closes it.
 -->
 <script>
-  import { IconButton, Segmented, pushLayer } from '@goobkit/ui'
+  import { IconButton, pushLayer } from '@goobkit/ui'
   import X from '@lucide/svelte/icons/x'
   import QueueList from './QueueList.svelte'
   import Lyrics from './Lyrics.svelte'
@@ -18,12 +18,7 @@
 
 <aside class="panel" class:overlay aria-label={settings.panel === 'lyrics' ? 'Lyrics' : 'Queue'}>
   <header>
-    <Segmented
-      label="Show"
-      value={settings.panel}
-      onchange={(v) => setPanel(v)}
-      options={[{ value: 'lyrics', label: 'Lyrics' }, { value: 'queue', label: 'Queue' }]}
-    />
+    <h2>{settings.panel === 'lyrics' ? 'Lyrics' : 'Queue'}</h2>
     <span class="grow"></span>
     <IconButton icon={X} label="Close" size="sm" onclick={() => setPanel('')} />
   </header>
@@ -44,6 +39,7 @@
   }
   @keyframes slide { from { transform: translateX(16px); opacity: 0; } }
   header { flex: none; display: flex; align-items: center; gap: var(--space-4); height: 44px; padding: 0 var(--space-5) 0 var(--space-6); }
+  h2 { margin: 0; font-size: var(--text-sm, 13px); font-weight: 600; color: var(--text-2); }
   .grow { flex: 1; }
   .body { flex: 1; min-height: 0; display: flex; flex-direction: column; position: relative; }
   .body > :global(.lyrics) { position: absolute; inset: 0; height: auto; }
