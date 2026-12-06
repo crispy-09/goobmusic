@@ -1,10 +1,18 @@
 package offline
 
 import (
+	"net"
+	"net/http"
 	"os"
+	"strings"
+	"sync"
+	"sync/atomic"
 	"path/filepath"
 	"testing"
 	"time"
+
+	"goobmusic/internal/mocksubsonic"
+	"goobmusic/internal/subsonic"
 )
 
 func writeFile(t *testing.T, path, text string) {
@@ -143,5 +151,80 @@ func TestPrepareFolder(t *testing.T) {
 	writeFile(t, filepath.Join(ours, "0123456789abcdef", markerName), markerText)
 	if got, err := PrepareFolder(ours); err != nil || got != ours {
 		t.Errorf("a downloads folder: %q %v", got, err)
+	}
+}
+
+// When downloads get no answer while the core still thinks the server answers, the scheduler holds back: over
+// 5 s only a handful of attempts, each told to the core's reachability.
+func TestBackOffWhenTheServerDoesNotAnswer(t *testing.T) {
+	cases := map[string]func(e *env){
+		"port closed": func(e *env) {
+			ln, err := net.Listen("tcp", "127.0.0.1:0")
+			if err != nil {
+				t.Fatal(err)
+			}
+			addr := ln.Addr().String()
+			ln.Close() // nothing listens there now
+			auth, _ := subsonic.NewAuth("http://"+addr, mocksubsonic.User, mocksubsonic.Password)
+			e.cl = subsonic.New(auth)
+		},
+		"503 on downloads": func(e *env) {
+			e.mock.SetStreamHook(func(w http.ResponseWriter, r *http.Request) bool {
+				http.Error(w, "busy", http.StatusServiceUnavailable)
+				return true
+			})
+		},
+		"500 on downloads": func(e *env) {
+			e.mock.SetStreamHook(func(w http.ResponseWriter, r *http.Request) bool {
+				http.Error(w, "broken", http.StatusInternalServerError)
+				return true
+			})
+		},
+	}
+	for name, breakIt := range cases {
+		t.Run(name, func(t *testing.T) {
+			e := newEnv(t, Settings{})
+			var reported, attempts atomic.Int32
+			e.m.Close()
+			var mu sync.Mutex
+			cl := e.cl
+			e.m = New(Options{Settings: Settings{Folder: e.folder},
+				Client:    func() *subsonic.Client { mu.Lock(); defer mu.Unlock(); return cl },
+				Online:    func() bool { return true },
+				NetResult: func(err error) { reported.Add(1) },
+				FreeSpace: func(string) (int64, error) { return 1 << 50, nil },
+				Logf: func(f string, a ...any) {
+					if strings.Contains(f, "didn't answer") || strings.Contains(f, "download failed") {
+						attempts.Add(1)
+					}
+				}})
+			t.Cleanup(e.m.Close)
+			e.m.SetAccount(e.cl.Auth().Server, e.cl.Auth().User)
+			e.m.Pause("", true)
+			e.add(KindAlbum, "al-2", true) // the album's details come first, then the server breaks
+			breakIt(e)
+			mu.Lock()
+			cl = e.cl
+			mu.Unlock()
+			before := e.mock.Requests("download")
+			e.m.Pause("", false)
+			time.Sleep(5 * time.Second)
+			n := int(attempts.Load())
+			t.Logf("%d attempts in 5 s (%d reached the server), %d told to the core", n, e.mock.Requests("download")-before, reported.Load())
+			if n == 0 || n > 8 {
+				t.Errorf("%d attempts in 5 s", n)
+			}
+			if name != "500 on downloads" && reported.Load() == 0 {
+				t.Error("the core wasn't told")
+			}
+			if st := e.m.Status(); st.Problem != "offline" || st.Failed != 0 {
+				t.Errorf("status %+v", st)
+			}
+			if name == "503 on downloads" { // the server answers again: Try again goes on at once
+				e.mock.SetStreamHook(nil)
+				e.m.Retry("")
+				e.wait("the album", 10*time.Second, e.allDone(KindAlbum, "al-2"))
+			}
+		})
 	}
 }

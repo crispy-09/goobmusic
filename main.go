@@ -77,6 +77,11 @@ func main() {
 			return nil
 		},
 		Online: func() bool { m := musicRef.Load(); return m != nil && m.Online() },
+		NetResult: func(err error) {
+			if m := musicRef.Load(); m != nil {
+				m.NetResult(err)
+			}
+		},
 		OnChange: func(what string) {
 			if app != nil {
 				app.Event.Emit("music:changed", what)

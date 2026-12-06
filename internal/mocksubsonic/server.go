@@ -70,6 +70,9 @@ type Server struct {
 	fileFor    map[string]string // a song's file replaced (another file, another size)
 	sizeFor    map[string]int64
 	cutAfter   int64 // stream/download answers stop after this many bytes (0: whole)
+	// streamHook answers stream and download requests instead of the server when it returns true (tests of
+	// broken servers and proxies)
+	streamHook func(w http.ResponseWriter, r *http.Request) bool
 	rate       int64 // stream/download bytes per second (0: as fast as possible)
 	lastStream url.Values
 }
@@ -822,6 +825,12 @@ func (s *Server) stream(w http.ResponseWriter, r *http.Request) (map[string]any,
 	if e != nil {
 		return nil, e
 	}
+	s.mu.Lock()
+	hook := s.streamHook
+	s.mu.Unlock()
+	if hook != nil && hook(w, r) {
+		return nil, nil
+	}
 	t := s.lib.songByID[id]
 	if t == nil || s.isGone(id) {
 		return nil, fail(errNotFound, "Song not found")
@@ -951,6 +960,14 @@ func (s *Server) ReplaceSongFile(id string, extra []byte) error {
 	}
 	s.fileFor[id], s.sizeFor[id] = path, int64(len(data)+len(extra))
 	return nil
+}
+
+// SetStreamHook lets a test answer stream and download requests itself: when hook returns true the server adds
+// nothing (nil: the server answers again).
+func (s *Server) SetStreamHook(hook func(w http.ResponseWriter, r *http.Request) bool) {
+	s.mu.Lock()
+	s.streamHook = hook
+	s.mu.Unlock()
 }
 
 // CutDownloads makes stream and download answers stop after n bytes (0: whole answers again).

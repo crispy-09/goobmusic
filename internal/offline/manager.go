@@ -34,6 +34,9 @@ type Options struct {
 	// File).
 	Client func() *subsonic.Client
 	Online func() bool
+	// NetResult is told how each download's request to the server went (the core's reachability: a download that
+	// gets no answer makes the core check the server). Called without the manager's lock, on its own goroutine.
+	NetResult func(err error)
 	// OnChange: "offline" when the kept songs changed, "downloads" when progress moved (at most a few times a
 	// second).
 	OnChange func(what string)
@@ -61,6 +64,11 @@ type Manager struct {
 	problem   string // why nothing downloads now ("", "offline", "limit", "disk", "folder", "move")
 	problemAt time.Time
 	moving    bool
+	// holdUntil: the server didn't answer downloads (no answer, or 5xx): nothing starts before then. holdN counts
+	// such failures in a row (the wait doubles each time, up to holdMax).
+	holdUntil time.Time
+	holdN     int
+	holdT     *time.Timer
 	syncing   bool
 	gen       uint64 // bumped when the account or folder changes: jobs of an older generation are dropped
 
@@ -99,6 +107,9 @@ func New(o Options) *Manager {
 	}
 	if o.Online == nil {
 		o.Online = func() bool { return true }
+	}
+	if o.NetResult == nil {
+		o.NetResult = func(error) {}
 	}
 	if o.Workers <= 0 {
 		o.Workers = 2
@@ -578,6 +589,7 @@ func (m *Manager) Retry(key string) {
 		}
 	}
 	m.problem = ""
+	m.holdN, m.holdUntil = 0, time.Time{} // the user's Try again doesn't wait out a hold
 	m.mu.Unlock()
 	m.changed("downloads")
 	m.kick()

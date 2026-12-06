@@ -33,6 +33,20 @@ const maxTries = 4
 // retryBase is the wait before trying a failed song again (times the attempts squared).
 var retryBase = 5 * time.Second
 
+// holdBase and holdMax: when the server doesn't answer a download (no answer, a proxy's 502/503/504, any 5xx),
+// nothing is downloaded for holdBase, doubling with each such failure in a row up to holdMax; the song itself also
+// waits before it is tried again. One download that works ends the hold.
+var (
+	holdBase = 2 * time.Second
+	holdMax  = 5 * time.Minute
+)
+
+// serverTrouble: the server (or a proxy before it) didn't answer, or answered with a 5xx.
+func serverTrouble(err error) bool {
+	var se *subsonic.Error
+	return subsonic.IsUnreachable(err) || (errors.As(err, &se) && se.Code <= -500)
+}
+
 // scheduler starts downloads while there is room for more workers, something to fetch, the server answers, the
 // user hasn't paused, the network isn't held back as metered and the limit allows it.
 func (m *Manager) scheduler() {
@@ -62,6 +76,21 @@ func (m *Manager) fill() {
 		if m.problem == "" {
 			m.problem = "offline"
 			m.changed("downloads")
+		}
+		return
+	}
+	if wait := time.Until(m.holdUntil); wait > 0 {
+		if m.problem == "" {
+			m.problem = "offline"
+			m.changed("downloads")
+		}
+		if m.holdT == nil {
+			m.holdT = time.AfterFunc(wait, func() {
+				m.mu.Lock()
+				m.holdT = nil
+				m.mu.Unlock()
+				m.kick()
+			})
 		}
 		return
 	}
@@ -143,6 +172,7 @@ func (m *Manager) run(ctx context.Context, j *job) {
 		case err == nil:
 			delete(m.tries, j.id)
 			delete(m.retryAt, j.id)
+			m.holdN, m.holdUntil = 0, time.Time{}
 		case j.paused || j.removed || errors.Is(err, errStopped):
 		case errors.Is(err, errNoRoom):
 			m.problem, m.problemAt = "limit", time.Now()
@@ -150,8 +180,16 @@ func (m *Manager) run(ctx context.Context, j *job) {
 			m.problem, m.problemAt = "disk", time.Now()
 		case errors.Is(err, errNoFolder):
 			m.problem, m.problemAt = "folder", time.Now()
-		case subsonic.IsUnreachable(err):
+		case serverTrouble(err):
+			m.holdN++
+			wait := holdMax
+			if m.holdN < 20 {
+				wait = min(holdMax, holdBase<<(m.holdN-1))
+			}
+			m.holdUntil = time.Now().Add(wait)
+			m.retryAt[j.id] = m.holdUntil.Add(wait) // this song waits longer, so others are tried first
 			m.problem = "offline"
+			m.o.Logf("offline: the server didn't answer a download; waiting %v", wait)
 		case subsonic.IsNotFound(err):
 			m.failed[j.id] = "The server no longer has this song"
 		default:
@@ -166,6 +204,9 @@ func (m *Manager) run(ctx context.Context, j *job) {
 		}
 	}
 	m.mu.Unlock()
+	if !stale && (err == nil || serverTrouble(err)) {
+		go m.o.NetResult(err) // the core's reachability: a download that got no answer makes it check the server
+	}
 	if err == nil {
 		m.changed("offline")
 	}
