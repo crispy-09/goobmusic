@@ -86,15 +86,25 @@ func (m *Music) RemoveDownload(kind, id string) {
 	}
 }
 
-// RemoveSongDownloads deletes the given songs from the downloads: their own downloads, and the songs from every
-// downloaded collection that holds them (a collection kept in step gets them back at its next sync only if the
-// user downloads it again).
-func (m *Music) RemoveSongDownloads(ids []string) {
-	if o, err := m.offline(); err == nil {
-		for _, id := range ids {
-			o.Remove(offline.KindSong, id)
+// RemoveSongDownloads removes the songs' own downloads (each downloaded on its own, from a song's menu). A song
+// that a downloaded album, playlist or Liked also holds stays downloaded until that is removed: it returns how many
+// stayed for that reason, so the window can say so.
+func (m *Music) RemoveSongDownloads(ids []string) int {
+	o, err := m.offline()
+	if err != nil {
+		return 0
+	}
+	for _, id := range ids {
+		o.Remove(offline.KindSong, id)
+	}
+	states := o.SongStates()
+	stayed := 0
+	for _, id := range ids {
+		if states[id] != "" {
+			stayed++
 		}
 	}
+	return stayed
 }
 
 // SetKeepDownloaded turns "keep downloaded" (follow the server's changes) on or off for a collection.

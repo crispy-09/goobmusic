@@ -108,7 +108,16 @@ export const downloads = {
       toast(songs.length === 1 ? 'Downloading the song' : `Downloading ${songs.length} songs`, { tone: 'success' })
     }, "Couldn't download that."),
   remove: (kind, id = '') => Music.RemoveDownload(kind, id),
-  removeSongs: (songs) => Music.RemoveSongDownloads(songs.map((s) => s.id)),
+  // removes the songs' own downloads; one that a downloaded album, playlist or Liked holds stays (and the toast says so)
+  removeSongs: async (songs) => {
+    const stayed = await Music.RemoveSongDownloads(songs.map((s) => s.id))
+    if (stayed)
+      toast(
+        songs.length === 1
+          ? 'The song stays downloaded: an album, playlist or Liked you downloaded holds it.'
+          : `${stayed} of the songs stay downloaded: an album, playlist or Liked you downloaded holds them.`,
+      )
+  },
   setKeep: (kind, id, on) => Music.SetKeepDownloaded(kind, id, on),
   pause: (key, on) => Music.PauseDownloads(key, on),
   retry: (key = '') => Music.RetryDownloads(key),

@@ -58,8 +58,8 @@ export function songItems(s, { play, inAlbum = false, addTo, onliked } = {}) {
   ]
 }
 
-/** "Download" for a song not kept, "Remove download" for one downloaded on its own (a song kept as part of an
- * album or playlist is removed with it). */
+/** "Download" for a song not kept, "Remove download" for one downloaded on its own (it removes that download only: a
+ * song an album, playlist or Liked also holds stays, and a toast says so; it goes when that download is removed). */
 function downloadItems(s) {
   if (!downloadsOn()) return []
   if (keptAs('song', s.id)) return [{ label: 'Remove download', icon: Trash2, onSelect: () => downloads.removeSongs([s]) }]

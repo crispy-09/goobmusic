@@ -640,3 +640,20 @@ func TestServerSuffixNotUsedInPaths(t *testing.T) {
 		t.Errorf("an unsafe suffix is used: %v", got)
 	}
 }
+
+// Removing a song's own download leaves it downloaded while an album holds it (what the window then says).
+func TestRemoveSongKeptByAlbum(t *testing.T) {
+	e := newEnv(t, Settings{})
+	id := albumSongs(t, e.cl, "al-3")[0].ID
+	e.add(KindAlbum, "al-3", false)
+	e.add(KindSong, id, false)
+	e.wait("the album", 20*time.Second, e.allDone(KindAlbum, "al-3"))
+	e.m.Remove(KindSong, id)
+	if e.m.Kept(KindSong, id) != nil || e.m.File(id) == "" || e.m.SongStates()[id] != "done" {
+		t.Error("the album's song went with its own download")
+	}
+	e.m.Remove(KindAlbum, "al-3")
+	if e.m.File(id) != "" || e.m.SongStates()[id] != "" {
+		t.Error("the song stayed after the album went")
+	}
+}
