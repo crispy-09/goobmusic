@@ -139,7 +139,9 @@ running() {
 		done
 		return 1
 	fi
-	pgrep -f -- "$DEST_EXE" >/dev/null 2>&1
+	# macOS: match the start of the command line exactly (pgrep takes an extended regular expression)
+	pattern=$(printf '%s' "$DEST_EXE" | sed 's/[][\.*^$+?(){}|]/\\&/g')
+	pgrep -f -- "^$pattern( |\$)" >/dev/null 2>&1
 }
 
 refuse_if_running() {
