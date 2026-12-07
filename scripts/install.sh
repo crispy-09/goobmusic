@@ -104,6 +104,12 @@ if [ -n "$PREFIX" ]; then
 	/*) ;;
 	*) PREFIX="$(pwd -P)/$PREFIX" ;;
 	esac
+	# Tidy away "..": the folder itself, or else its parent, may already exist.
+	if [ -d "$PREFIX" ]; then
+		PREFIX=$(cd "$PREFIX" && pwd -P)
+	elif [ -d "$(dirname "$PREFIX")" ]; then
+		PREFIX="$(cd "$(dirname "$PREFIX")" && pwd -P)/$(basename "$PREFIX")"
+	fi
 fi
 
 # ---- where things go ----
@@ -245,7 +251,7 @@ else
 fi
 
 if command -v wails3 >/dev/null 2>&1; then
-	wv=$(wails3 version 2>/dev/null | head -n 1 | tr -d '[:space:]')
+	wv=$(wails3 version 2>&1 | head -n 1 | tr -d '[:space:]')
 	[ "$wv" = "$WAILS_VERSION" ] || need "the Wails CLI $WAILS_VERSION (found ${wv:-an unknown version}): $WAILS_INSTALL"
 else
 	need "the Wails CLI $WAILS_VERSION: $WAILS_INSTALL"
@@ -434,9 +440,9 @@ fi
 say ""
 if [ "$OS" = Darwin ] && [ "$SIGNED_WITH" = adhoc ]; then
 	cat <<EOF
-This is an ad hoc signed build. It plays music, downloads and scrobbles, but:
-  - It can't be a media source: GoobBar and GoobLink won't see or control it. Their trust check needs a
-    build signed with an Apple team identity (set $SIGN_VAR and run this again; see README.md).
+This is an ad hoc signed build. Compared with a build signed with an Apple team identity:
+  - It can't be a media source: GoobBar and GoobLink won't see or control it. The media source's trust
+    check needs a Team ID in the signature (set $SIGN_VAR and run this again; see README.md).
   - Its identity changes with every build, so after each rebuild or update macOS may ask whether
     $APP_NAME may use its saved logins in the keychain. Choose Always Allow.
   - It keeps the suite theme in ~/Library/Application Support/Goob/config/, not in the Goob App Group
