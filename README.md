@@ -10,7 +10,15 @@ GoobMusic is a desktop music player for your own Subsonic or Navidrome (OpenSubs
 
 ## Install
 
-There are **no binary releases and no automatic or in-app updater**: builds aren't notarised, and a build that bundles Homebrew's libmpv is GPL code (see *Licence*). You install and update from source with the scripts in `scripts/`, which build a production copy on your machine.
+**The short way: one command that builds and installs, and updates when you run it again.**
+
+```sh
+curl -fsSL https://raw.githubusercontent.com/crispy-09/goobmusic/master/scripts/get.sh | sh
+```
+
+It keeps the source in `~/.local/share/goob/src` (GoobMusic and GoobKit side by side), builds, and installs as `scripts/install.sh` does. Run again, it fetches what is new and rebuilds only if something changed; options go after `sh -s --` (for example `| sh -s -- --system`) and are remembered. From a checkout, `scripts/get.sh` does the same with that checkout. It still needs the build tools listed below, and tells you which are missing.
+
+The same steps by hand: There are **no binary releases and no automatic or in-app updater**: builds aren't notarised, and a build that bundles Homebrew's libmpv is GPL code (see *Licence*). You install and update from source with the scripts in `scripts/`, which build a production copy on your machine.
 
 GoobMusic needs **GoobKit next to it, in a folder named exactly `GoobKit`** (the case matters on Linux):
 
