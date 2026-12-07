@@ -26,14 +26,14 @@
       <Switch checked={settings.tray} onchange={(on) => setSetting('tray', on)} />
     </SettingsRow>
     {#if mac}
-      <SettingsRow title="Show in the Dock" description="Off: GoobMusic lives in the menu bar, and is in the Dock only while its window is open.">
+      <SettingsRow title="Show in the Dock">
         <Switch checked={settings.dock} disabled={!settings.tray} onchange={(on) => setSetting('dock', on)} />
       </SettingsRow>
     {/if}
   </SettingsGroup>
 
   <SettingsGroup title="Playlists">
-    <SettingsRow title="Show playlists shared by others" description="Also lists playlists other users of the server made public, in the sidebar, Playlists and Home. Off shows only your own.">
+    <SettingsRow title="Show playlists shared by others" description="Playlists other users of the server made public.">
       <Switch checked={settings.sharedPlaylists} onchange={(on) => setSetting('sharedPlaylists', on)} />
     </SettingsRow>
   </SettingsGroup>
