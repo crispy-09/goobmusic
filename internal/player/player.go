@@ -475,7 +475,10 @@ func (p *Player) refine(tolerance float64) bool {
 	if p.st.UID != s.UID || p.st.Paused || p.loading || p.cacheW || p.st.Rate != s.Rate {
 		return false
 	}
-	predicted := p.st.Position + now.Sub(p.st.PositionAt).Seconds()*p.st.Rate
+	// On the wall clock, as consumers run it (position + positionAt in Unix ms): Go's monotonic clock doesn't
+	// count the time the computer slept, so after a sleep mid-song it would agree with mpv while every consumer
+	// ran ahead by the whole sleep.
+	predicted := p.st.Position + now.Round(0).Sub(p.st.PositionAt.Round(0)).Seconds()*p.st.Rate
 	diff := measured - predicted
 	if math.Abs(diff) <= tolerance {
 		return false
