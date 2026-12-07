@@ -94,6 +94,7 @@ var pageSettings = map[string]func(any) bool{
 	"tray": isBool, "dock": isBool, "gapless": isBool, "scrobble": isBool, "shareLevels": isBool, "shareNowPlaying": isBool,
 	"phoneButtons": isBool, "mpris": isBool, "rememberQueue": isBool, "sharedPlaylists": isBool, "lyrics": isBool,
 	"lyricsFollow": isBool, "lyricsWords": isBool, "downloads": isBool, "downloadKeep": isBool, "downloadUnmetered": isBool,
+	"scrobbleListenBrainz": isBool, "scrobbleLastfm": isBool,
 	"volume":          numberIn(0, 1),
 	"downloadLimit":   numberIn(0, 1<<20), // GB; 0 no limit
 	"downloadBitrate": numberIn(32, 512),  // kbps

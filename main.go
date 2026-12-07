@@ -18,6 +18,7 @@ import (
 	"goobmusic/internal/core"
 	"goobmusic/internal/netpath"
 	"goobmusic/internal/offline"
+	"goobmusic/internal/scrobble"
 	"goobmusic/internal/subsonic"
 
 	"goobkit/theme"
@@ -108,6 +109,20 @@ func main() {
 	var mprisRef atomic.Pointer[mprisLink]
 	// the tray's hand-over entries follow the music and the devices offered: set once the tray exists
 	var trayRef atomic.Pointer[Tray]
+	// Scrobbling to ListenBrainz and Last.fm directly (Settings > Playback > Scrobbling); the logins in the keychain,
+	// the listens not yet delivered in the settings folder.
+	scrobbler := scrobble.New(scrobble.Options{
+		Store:  scrobbleStore(os.Getenv("GOOBMUSIC_KEYCHAIN")),
+		Folder: filepath.Dir(settings.path),
+		Logf:   log.Printf,
+		OnChange: func() {
+			if app != nil {
+				app.Event.Emit("scrobble:changed")
+			}
+		},
+	})
+	scrobbler.SetOn(scrobble.ListenBrainzID, settings.Bool("scrobbleListenBrainz", false))
+	scrobbler.SetOn(scrobble.LastfmID, settings.Bool("scrobbleLastfm", false))
 	music, err := core.New(core.Options{
 		ShowWindow: func(toggle bool) {
 			if showWindow != nil {
@@ -119,6 +134,7 @@ func main() {
 		Volume:      settings.Float("volume", 0.8),
 		Gapless:     settings.Bool("gapless", true),
 		Scrobble:    settings.Bool("scrobble", true),
+		Plays:       scrobbler,
 		// the queue is kept in the user's settings folder (it holds song titles): never in the repo or the logs
 		QueueFile:     filepath.Join(filepath.Dir(settings.path), "queue.json"),
 		RememberQueue: settings.Bool("rememberQueue", true),
@@ -134,6 +150,9 @@ func main() {
 			}
 			if m := mprisRef.Load(); m != nil {
 				m.Changed(what)
+			}
+			if what == "connection" {
+				scrobbler.Poke() // the network may be back: listens waiting go now
 			}
 			if t := trayRef.Load(); t != nil && (what == "consumers" || what == "state") {
 				t.refreshHandOver()
@@ -164,6 +183,10 @@ func main() {
 			music.SetRememberQueue(on)
 		case "scrobble":
 			music.SetScrobble(on)
+		case "scrobbleListenBrainz":
+			scrobbler.SetOn(scrobble.ListenBrainzID, on)
+		case "scrobbleLastfm":
+			scrobbler.SetOn(scrobble.LastfmID, on)
 		case "downloads":
 			music.SetDownloads(on)
 		case "downloadUnmetered":
@@ -192,11 +215,12 @@ func main() {
 		downloadsOn: func() bool { return settings.Bool("downloads", true) },
 		// development instances only: a pretend phone for looking at the hand-over buttons (README, Building)
 		previewPhone: dev && os.Getenv("GOOBMUSIC_PREVIEW_PHONE") == "1"}
+	scrobbling := &Scrobbling{m: scrobbler, openURL: func(u string) error { return app.Browser.OpenURL(u) }}
 	var mainWindow *application.WebviewWindow
 	app = application.New(application.Options{
 		Name:        appName,
 		Description: "Music library and player for a Subsonic server",
-		Services:    []application.Service{application.NewService(settings), application.NewService(musicSvc), application.NewService(suiteTheme)},
+		Services:    []application.Service{application.NewService(settings), application.NewService(musicSvc), application.NewService(scrobbling), application.NewService(suiteTheme)},
 		Assets: application.AssetOptions{
 			Handler:    application.AssetFileServerFS(assets),
 			Middleware: coverMiddleware(music, downloads),
@@ -207,6 +231,7 @@ func main() {
 				m.Close()
 			}
 			music.Close()
+			scrobbler.Close() // listens not yet delivered stay in their files
 			downloads.Close() // a download in progress keeps its part, resumed at the next start
 		},
 		Mac: application.MacOptions{

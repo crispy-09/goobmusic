@@ -69,6 +69,10 @@ func TestPageSetRefusesUnknownKeysAndWrongValues(t *testing.T) {
 		{"lastRoute", map[string]any{"view": "album", "id": 3.0}},
 		{"home", map[string]any{"id": "picks", "on": true}},
 		{"home", []any{map[string]any{"id": "picks", "on": "yes"}}},
+		{"scrobbleLastfm", "yes"},
+		{"listenBrainzToken", "a-token"}, // secrets go only through Scrobbling's Connect… (scrobbling.go)
+		{"lastfmSecret", "a-secret"},
+		{"lastfmSession", "a-session"},
 	}
 	for _, c := range refused {
 		if err := s.Set(c.key, c.value, "test"); err == nil {
@@ -83,6 +87,8 @@ func TestPageSetRefusesUnknownKeysAndWrongValues(t *testing.T) {
 		value any
 	}{
 		{"tray", false},
+		{"scrobbleListenBrainz", true},
+		{"scrobbleLastfm", false},
 		{"volume", 0.0},
 		{"volume", 1.0},
 		{"downloadFormat", "opus"},

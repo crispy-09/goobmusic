@@ -127,7 +127,7 @@ func TestQueue(t *testing.T) {
 		t.Fatalf("after reopening: %+v", got)
 	}
 	// a batch being sent while the cap drops its oldest: removing it takes only what was sent
-	batch := q2.Peek(2) // 2, 3
+	batch := q2.Peek(2)   // 2, 3
 	q2.Add(Listen{At: 5}) // drops 2
 	q2.Add(Listen{At: 6}) // drops 3
 	q2.Remove(batch)
