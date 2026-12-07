@@ -161,6 +161,13 @@ type QueueView struct {
 	Origin *Origin `json:"origin"`
 }
 
+// QueueLength is how many songs the queue holds.
+func (c *Core) QueueLength() int {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	return c.q.Len()
+}
+
 // Queue is the whole queue.
 func (c *Core) Queue() QueueView {
 	c.mu.Lock()
