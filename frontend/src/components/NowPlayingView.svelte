@@ -1,6 +1,6 @@
 <!--
   Now Playing, a full view over the card (nav.overlay === 'nowplaying'): the cover large on the left with the title
-  and its heart, the artist, the seek bar and the transport buttons under it; the lyrics large on the right ("Show
+  and its heart, the artist under it (the transport bar below has the controls, once); the lyrics large on the right ("Show
   lyrics" setting), the line being sung bright and the others dimmed. Behind it a soft wash of the cover's colour
   (setting "artworkColors"; 'off' leaves the card's colour): several blurred pools of the colour mixed with the
   card's background, so text keeps the theme's contrast with any cover and any accent. A new song cross-fades the
@@ -14,8 +14,6 @@
   import Lyrics from './Lyrics.svelte'
   import Empty from './Empty.svelte'
   import LikeButton from './LikeButton.svelte'
-  import SeekBar from './SeekBar.svelte'
-  import TransportButtons from './TransportButtons.svelte'
   import { music } from '../lib/music.svelte.js'
   import { settings } from '../lib/settings.svelte.js'
   import { navigate } from '../lib/nav.svelte.js'
@@ -67,12 +65,7 @@
             {:else}<span class="sub">{song.artist}</span>{/if}
           {/if}
         </div>
-        {#if problem}
-          <p class="problem" role="status">{problem}</p>
-        {:else}
-          <div class="seek"><SeekBar /></div>
-        {/if}
-        <div class="controls"><TransportButtons size="lg" /></div>
+        {#if problem}<p class="problem" role="status">{problem}</p>{/if}
       </div>
       {#if settings.lyrics}<div class="words"><Lyrics size="lg" /></div>{/if}
     </div>
@@ -116,7 +109,6 @@
   }
   .link:hover { text-decoration: underline; color: var(--text); }
   .problem { margin: 0; font-size: var(--text-md); color: var(--text-2); line-height: var(--leading-tight); text-align: center; }
-  .controls { margin-top: calc(-1 * var(--space-2)); }
   .body.solo { grid-template-columns: minmax(240px, 440px); justify-content: center; }
   .words { position: relative; min-width: 0; height: 100%; overflow: hidden; display: flex; flex-direction: column; }
   .words > :global(.lyrics) { position: absolute; inset: 0; height: auto; }
@@ -128,6 +120,6 @@
     .titles { flex: 1; align-items: flex-start; text-align: left; margin: 0; }
     .titleline { justify-content: flex-start; }
     h2 { font-size: var(--text-xl); }
-    .seek, .controls, .problem { display: none; }
+    .problem { display: none; }
   }
 </style>
