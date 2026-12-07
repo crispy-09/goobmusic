@@ -4,6 +4,7 @@ import (
 	_ "embed"
 	"log"
 	"runtime"
+	"time"
 
 	"github.com/wailsapp/wails/v3/pkg/application"
 	"github.com/wailsapp/wails/v3/pkg/events"
@@ -34,6 +35,9 @@ type Tray struct {
 	mainWindow *application.WebviewWindow
 	visible    bool
 }
+
+// devShowPanel is set by main for a development instance started with GOOBMUSIC_SHOW_PANEL=1.
+var devShowPanel bool
 
 func setupTray(app *application.App, mainWindow *application.WebviewWindow, settings *Settings, music *Music) *Tray {
 	t := &Tray{app: app, mainWindow: mainWindow, music: music}
@@ -75,6 +79,15 @@ func setupTray(app *application.App, mainWindow *application.WebviewWindow, sett
 		}
 	})
 	app.Event.On("app:quit", func(*application.CustomEvent) { app.Quit() })
+
+	// GOOBMUSIC_SHOW_PANEL=1 (development instances only): show the panel shortly after start, for screenshots
+	// without clicking the icon.
+	if devShowPanel && t.panel != nil {
+		go func() {
+			time.Sleep(2500 * time.Millisecond)
+			application.InvokeAsync(func() { t.panel.SetPosition(900, 40); t.panel.Show() })
+		}()
+	}
 
 	// The "Show in menu bar" switch (key "tray", on by default).
 	t.setVisible(settings.Bool("tray", true))

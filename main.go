@@ -237,6 +237,7 @@ func main() {
 			InvisibleTitleBarHeight: 52,
 		},
 	})
+	devShowPanel = dev && os.Getenv("GOOBMUSIC_SHOW_PANEL") == "1"
 	tray := setupTray(app, mainWindow, settings, musicSvc)
 	trayRef.Store(tray)
 	tray.refreshHandOver()

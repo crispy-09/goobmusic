@@ -53,7 +53,7 @@
       <Button variant="primary" onclick={() => open('albums')}>Open GoobMusic</Button>
     </div>
   {:else}
-    <div class="transport">
+    <div class="transport box">
       <Transport
         title={song?.title ?? ''}
         artist={song?.artist ?? ''}
@@ -73,7 +73,7 @@
 
     {#if upNext.length}
       <p class="heading">Up next</p>
-      <div class="next gk-scroll" role="listbox" aria-label="Up next" use:listNav={{ select: false }}>
+      <div class="next box gk-scroll" role="listbox" aria-label="Up next" use:listNav={{ select: false }}>
         {#each upNext as it (it.uid)}
           <ListRow
             title={it.song.title || 'Untitled'}
@@ -92,14 +92,20 @@
 </div>
 
 <style>
-  /* The window is transparent with native rounded corners and shadow; the page paints the panel. */
+  /* GoobKit's menu bar panel (as GoobLink's and GoobMessages'): the window is transparent with native 12 pt corners
+     and shadow; the page paints the frame's colour with the card's thin outline along those corners. Its boxes (what
+     plays, Up next) are small cards on the frame: the card's colour and outline. */
   :global(html[data-surface='panel']), :global(html[data-surface='panel'] body) { background: transparent; }
-  .panel { height: 100vh; display: flex; flex-direction: column; background: var(--bg); }
+  .panel {
+    height: 100vh; display: flex; flex-direction: column; background: var(--frame);
+    border-radius: 12px; box-shadow: inset 0 0 0 1px var(--card-border);
+  }
   header { display: flex; align-items: center; gap: var(--space-1); padding: var(--space-4) var(--space-4) var(--space-3) var(--space-6); }
   .title { flex: 1; font-weight: var(--weight-semibold); font-size: var(--text-lg); }
-  .transport { padding: var(--space-3) var(--space-6) var(--space-5); border-bottom: 0.5px solid var(--separator); }
+  .box { background: var(--card); border: 1px solid var(--card-border); border-radius: var(--radius-lg); }
+  .transport { margin: 0 var(--space-4); padding: var(--space-5) var(--space-5) var(--space-4); }
   .heading { margin: var(--space-5) var(--space-6) var(--space-2); font-size: var(--text-xs); font-weight: var(--weight-semibold); color: var(--text-2); }
-  .next { flex: 1; min-height: 0; padding: 0 var(--space-4) var(--space-4); display: flex; flex-direction: column; gap: 1px; outline: none; }
+  .next { flex: 0 1 auto; min-height: 0; margin: 0 var(--space-4) var(--space-4); padding: var(--space-1); display: flex; flex-direction: column; gap: 1px; outline: none; }
   .next :global(.gk-list-row) { min-height: 40px; padding-top: var(--space-2); padding-bottom: var(--space-2); }
   .problem { margin: var(--space-4) 0 0; font-size: var(--text-md); color: var(--text-2); line-height: var(--leading-tight); }
   .quiet { margin: var(--space-6); color: var(--text-2); font-size: var(--text-md); text-align: center; }

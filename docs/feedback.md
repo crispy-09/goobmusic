@@ -25,6 +25,7 @@ Things found while building GoobMusic that belong to other repos. Each says what
   - a **title area slot** or props: the artwork as a button (`onartwork`, to open Now Playing), the text truncated with a GoobKit tooltip (not `title=`), and a **`status` line** that takes the artist's place (GoobMusic shows "Lost the connection to the server. Press play to try again." there);
   - **unknown length**: with `duration` 0 the remaining time reads `-0:00`; it should show `--:--` (or nothing) and say "Length unknown" as the slider's value text;
   - the play button's `disabled` and labels as today, plus `buffering` (shown as playing, so the button offers Pause).
+- **`Transport`'s seek bar has no `thumb` prop.** The menu bar panel uses `Transport`, whose `Slider` shows its thumb only on hover, while the window's seek and volume bars use `Slider thumb="always"`. A `thumb` prop passed through to the `Slider` would let the panel match the window.
 
 ## Media source contract (`contracts/media-source.md`)
 
