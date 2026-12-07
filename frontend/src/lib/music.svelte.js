@@ -15,7 +15,7 @@ export const music = $state({
   np: { playback: 'stopped', song: null, uid: 0, index: -1, position: 0, positionAt: 0, duration: 0, rate: 1, shuffle: false, repeat: 'off', canNext: false, canPrevious: false, problem: '' },
   queue: { revision: 0, index: -1, items: [], shuffle: false, repeat: 'off', origin: null },
   lyrics: { uid: 0, loading: false, lyrics: null },
-  source: { serving: false, problem: '', consumers: [] },
+  source: { serving: false, problem: '', consumers: [], devices: [] },
 })
 
 // The clock: the current position in seconds, kept up to date while playing.
@@ -79,7 +79,7 @@ const parts = {
   queue: () => refresh('queue', Music.Queue, (v) => { v.items ??= []; music.queue = v }),
   lyrics: () => refresh('lyrics', Music.Lyrics, (v) => (music.lyrics = v)),
   likes: () => refreshLikes(),
-  consumers: () => refresh('consumers', Music.SourceStatus, (v) => { v.consumers ??= []; music.source = v }),
+  consumers: () => refresh('consumers', Music.SourceStatus, (v) => { v.consumers ??= []; v.devices ??= []; music.source = v }),
   account: () =>
     refresh('account', Music.Account, (v) => {
       const changed = v.signedIn !== music.account.signedIn || v.server !== music.account.server || v.user !== music.account.user
@@ -174,3 +174,14 @@ export const enqueue = (songs, next) =>
   }, "Couldn't add to the queue.")
 
 export const isCurrent = (song) => !!song && music.np.song?.id === song.id
+
+// --- hand-over with another device (GoobLink and the phone) ---
+
+/** Asks the app that offers the device to move the music: to 'device' (what plays here) or 'source' (its music here). */
+export async function moveMusic(device, to) {
+  try {
+    await Music.MoveMusic(device.via, device.id, to)
+  } catch (e) {
+    toast(errorText(e), {})
+  }
+}

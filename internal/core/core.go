@@ -128,6 +128,7 @@ type Core struct {
 	levelsMu      sync.Mutex
 	levelsKick    chan struct{}
 	consumers     []ms.ConsumerInfo
+	devices       []ms.OfferedDevice // other devices consumers offer (GoobLink: the phone), for the hand-over buttons
 
 	changes   chan string
 	quit      chan struct{}

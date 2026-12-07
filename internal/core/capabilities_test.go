@@ -419,3 +419,47 @@ func TestLevelsSwitchAndLateListening(t *testing.T) {
 		t.Error("the levels loop still runs")
 	}
 }
+
+// A consumer that offers a device (GoobLink and the phone) shows in the source status, and MoveMusic reaches that
+// consumer as `move`; the device goes with the consumer.
+func TestDevicesFromConsumer(t *testing.T) {
+	f := setup(t)
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+	if err := f.src.OfferDevices(ctx, []ms.Device{{ID: "phone", Name: "Phone", Kind: "phone", Reachable: true, Playing: true}}); err != nil {
+		t.Fatal(err)
+	}
+	var d Device
+	waitFor(t, "the device", 3*time.Second, func() bool {
+		l := f.c.SourceStatus().Devices
+		if len(l) == 1 {
+			d = l[0]
+		}
+		return len(l) == 1
+	})
+	if d.ID != "phone" || !d.Reachable || !d.Playing || d.App != "GoobBar" || d.Via == "" {
+		t.Fatalf("%+v", d)
+	}
+	if err := f.c.MoveMusic(d.Via, d.ID, ms.MoveToDevice); err != nil {
+		t.Fatal(err)
+	}
+	for {
+		select {
+		case ev := <-f.src.Events():
+			if m, ok := ms.ParseMove(ev); ok {
+				if m.Device != "phone" || m.To != ms.MoveToDevice {
+					t.Errorf("%+v", m)
+				}
+				goto moved
+			}
+		case <-time.After(3 * time.Second):
+			t.Fatal("no move")
+		}
+	}
+moved:
+	f.src.Close()
+	waitFor(t, "the device gone", 3*time.Second, func() bool { return len(f.c.SourceStatus().Devices) == 0 })
+	if err := f.c.MoveMusic(d.Via, d.ID, ms.MoveToSource); err == nil {
+		t.Error("moved through a consumer that's gone")
+	}
+}

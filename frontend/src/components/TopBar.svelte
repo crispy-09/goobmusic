@@ -1,6 +1,7 @@
 <!--
   The bar over the content: Back and Forward (the history in lib/nav), the search field (always there; typing opens
-  the results page and keeps it up to date without piling up history; Escape clears it), and Settings. The bar
+  the results page and keeps it up to date without piling up history; Escape clears it), Downloads, the hand-over
+  buttons while GoobLink offers a linked phone, and Settings. The bar
   drags the window; its controls don't. Bind `search` to focus the field from a shortcut.
 -->
 <script>
@@ -12,6 +13,10 @@
   import ArrowDownToLine from '@lucide/svelte/icons/arrow-down-to-line'
   import { toast, tooltip } from '@goobkit/ui'
   import { dl, downloads, downloadsOn } from '../lib/downloads.svelte.js'
+  import Smartphone from '@lucide/svelte/icons/smartphone'
+  import MonitorDown from '@lucide/svelte/icons/monitor-down'
+  import { music, moveMusic } from '../lib/music.svelte.js'
+  import { settings } from '../lib/settings.svelte.js'
   import { nav, navigate, replace, back, forward, canBack, canForward, openOverlay } from '../lib/nav.svelte.js'
 
   let { search = $bindable(null), signedIn = true, compact = false } = $props()
@@ -26,6 +31,11 @@
         ? `Downloads: ${dl.status.waiting} to go${dl.status.paused ? ' (paused)' : ''}`
         : 'Downloads',
   )
+
+  // Hand-over with the phone, through GoobLink: while it offers a linked phone, and each only when it makes sense.
+  const device = $derived(settings.phoneButtons && signedIn ? (music.source.devices ?? []).find((d) => d.reachable) : null)
+  const toPhone = $derived(!!device && music.np.playback === 'playing')
+  const fromPhone = $derived(!!device && device.playing)
 
   async function tryAgain() {
     if (!(await downloads.checkServer())) toast("Still can't reach the server.", {})
@@ -86,6 +96,12 @@
       </svg>
       <ArrowDownToLine size={15} strokeWidth={2} />
     </button>
+  {/if}
+  {#if fromPhone}
+    <IconButton icon={MonitorDown} label="Play here what the phone plays" onclick={() => moveMusic(device, 'source')} />
+  {/if}
+  {#if toPhone}
+    <IconButton icon={Smartphone} label="Play on the phone" onclick={() => moveMusic(device, 'device')} />
   {/if}
   <IconButton icon={Settings} label="Settings" pressed={nav.overlay === 'settings'} onclick={() => openOverlay('settings')} />
 </div>

@@ -106,6 +106,8 @@ func main() {
 	var showWindow func(toggle bool)
 	// MPRIS on Linux (mpris_linux.go; nothing elsewhere): set once the window exists
 	var mprisRef atomic.Pointer[mprisLink]
+	// the tray's hand-over entries follow the music and the devices offered: set once the tray exists
+	var trayRef atomic.Pointer[Tray]
 	music, err := core.New(core.Options{
 		ShowWindow: func(toggle bool) {
 			if showWindow != nil {
@@ -132,6 +134,9 @@ func main() {
 			}
 			if m := mprisRef.Load(); m != nil {
 				m.Changed(what)
+			}
+			if t := trayRef.Load(); t != nil && (what == "consumers" || what == "state") {
+				t.refreshHandOver()
 			}
 		},
 		Logf: log.Printf,
@@ -183,12 +188,15 @@ func main() {
 		}
 	}
 
+	musicSvc := &Music{c: music, off: downloads, settings: settings, appFolder: folder, canTellMetered: canTellMetered,
+		downloadsOn: func() bool { return settings.Bool("downloads", true) },
+		// development instances only: a pretend phone for looking at the hand-over buttons (README, Building)
+		previewPhone: dev && os.Getenv("GOOBMUSIC_PREVIEW_PHONE") == "1"}
 	var mainWindow *application.WebviewWindow
 	app = application.New(application.Options{
 		Name:        appName,
 		Description: "Music library and player for a Subsonic server",
-		Services: []application.Service{application.NewService(settings), application.NewService(&Music{c: music, off: downloads, settings: settings, appFolder: folder, canTellMetered: canTellMetered,
-			downloadsOn: func() bool { return settings.Bool("downloads", true) }}), application.NewService(suiteTheme)},
+		Services:    []application.Service{application.NewService(settings), application.NewService(musicSvc), application.NewService(suiteTheme)},
 		Assets: application.AssetOptions{
 			Handler:    application.AssetFileServerFS(assets),
 			Middleware: coverMiddleware(music, downloads),
@@ -229,7 +237,9 @@ func main() {
 			InvisibleTitleBarHeight: 52,
 		},
 	})
-	tray := setupTray(app, mainWindow, settings)
+	tray := setupTray(app, mainWindow, settings, musicSvc)
+	trayRef.Store(tray)
+	tray.refreshHandOver()
 	showWindow = func(toggle bool) {
 		if toggle {
 			toggleMain(mainWindow, tray.Visible)

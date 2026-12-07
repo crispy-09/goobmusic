@@ -26,7 +26,8 @@ import (
 // when the app has a window to bring forward (Options.ShowWindow).
 var Capabilities = func() []string {
 	caps := []string{ms.CapPlay, ms.CapPause, ms.CapNext, ms.CapPrevious, ms.CapSeek, ms.CapQueue, ms.CapLyrics,
-		ms.CapArtwork, ms.CapPlayItems, ms.CapShuffle, ms.CapRepeat, ms.CapVolume, ms.CapRate, ms.CapLike, ms.CapQueueEdit}
+		ms.CapArtwork, ms.CapPlayItems, ms.CapShuffle, ms.CapRepeat, ms.CapVolume, ms.CapRate, ms.CapLike, ms.CapQueueEdit,
+		ms.CapDevices}
 	if player.LevelsSupported {
 		caps = append(caps, ms.CapLevels)
 	}
@@ -65,6 +66,22 @@ func (c *Core) StartSource(o SourceOptions) error {
 			c.consumers = list
 			c.mu.Unlock()
 			c.changed("consumers")
+		},
+		DevicesChanged: func(list []ms.OfferedDevice) {
+			reach, playing := 0, 0
+			for _, d := range list {
+				if d.Reachable {
+					reach++
+				}
+				if d.Playing {
+					playing++
+				}
+			}
+			c.mu.Lock()
+			c.devices = list
+			c.mu.Unlock()
+			c.opts.Logf("other devices offered: %d (%d reachable, %d playing)", len(list), reach, playing)
+			c.changed("consumers")
 		}})
 	c.mu.Lock()
 	c.src, c.srcErr = src, err
@@ -84,7 +101,7 @@ func (c *Core) StopSource() {
 	defer c.srcMu.Unlock()
 	c.mu.Lock()
 	src := c.src
-	c.src, c.srcErr, c.consumers = nil, nil, nil
+	c.src, c.srcErr, c.consumers, c.devices = nil, nil, nil, nil
 	c.levelsWanted = false
 	c.mu.Unlock()
 	if src != nil {
@@ -105,13 +122,40 @@ type SourceStatus struct {
 	Serving   bool              `json:"serving"`
 	Problem   string            `json:"problem"`
 	Consumers []ms.ConsumerInfo `json:"consumers"`
+	// Devices are the other devices connected apps can move the music to and from (GoobLink: the phone).
+	Devices []Device `json:"devices"`
+}
+
+// Device is another device a connected app (GoobLink) offers for hand-over; Via and ID name it to MoveMusic.
+type Device struct {
+	Via       string `json:"via"`
+	ID        string `json:"id"`
+	Name      string `json:"name"`
+	Kind      string `json:"kind"`
+	App       string `json:"app"`       // the app that offers it
+	Reachable bool   `json:"reachable"` // music can move to or from it now
+	Playing   bool   `json:"playing"`
+}
+
+// MoveMusic asks the app that offered a device to move the music: to "device" (what plays here goes there) or
+// "source" (what the device plays comes here). The result shows in what plays.
+func (c *Core) MoveMusic(via, device, to string) error {
+	src := c.source()
+	if src == nil {
+		return errors.New("GoobMusic isn't shown in other apps")
+	}
+	return src.Move(via, device, to)
 }
 
 // SourceStatus says whether GoobMusic is being shown, where, and if not, why.
 func (c *Core) SourceStatus() SourceStatus {
 	c.mu.Lock()
 	defer c.mu.Unlock()
-	st := SourceStatus{Serving: c.src != nil, Consumers: c.consumers}
+	st := SourceStatus{Serving: c.src != nil, Consumers: c.consumers, Devices: []Device{}}
+	for _, d := range c.devices {
+		st.Devices = append(st.Devices, Device{Via: d.Via, ID: d.ID, Name: d.Name, Kind: d.Kind, App: d.Consumer.Name,
+			Reachable: d.Reachable, Playing: d.Playing})
+	}
 	if c.srcErr != nil {
 		st.Problem = c.srcErr.Error()
 	}

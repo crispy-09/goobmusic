@@ -2,6 +2,7 @@ package main
 
 import (
 	_ "embed"
+	"log"
 	"runtime"
 
 	"github.com/wailsapp/wails/v3/pkg/application"
@@ -24,6 +25,9 @@ const (
 // Tray is the menu bar / tray icon. On macOS a click opens the menu bar panel (a web view in an NSPanel) and a
 // right-click opens the menu; on Windows and Linux a click shows the main window and the menu has the rest.
 type Tray struct {
+	music      *Music
+	toPhone    *application.MenuItem // "Play on the phone"
+	fromPhone  *application.MenuItem // "Play here what the phone plays"
 	app        *application.App
 	tray       *application.SystemTray
 	panel      *application.WebviewWindow // macOS only
@@ -31,13 +35,16 @@ type Tray struct {
 	visible    bool
 }
 
-func setupTray(app *application.App, mainWindow *application.WebviewWindow, settings *Settings) *Tray {
-	t := &Tray{app: app, mainWindow: mainWindow}
+func setupTray(app *application.App, mainWindow *application.WebviewWindow, settings *Settings, music *Music) *Tray {
+	t := &Tray{app: app, mainWindow: mainWindow, music: music}
 	t.tray = app.SystemTray.New()
 	t.tray.SetTooltip(appName)
 
 	menu := app.NewMenu()
 	menu.Add("Open " + appName).OnClick(func(*application.Context) { showMain(mainWindow) })
+	// Hand-over with the phone, through GoobLink (shown only while it offers a linked phone; see handOver)
+	t.toPhone = menu.Add("Play on the phone").OnClick(func(*application.Context) { t.move("device") }).SetHidden(true)
+	t.fromPhone = menu.Add("Play here what the phone plays").OnClick(func(*application.Context) { t.move("source") }).SetHidden(true)
 	menu.AddSeparator()
 	menu.Add("Quit " + appName).OnClick(func(*application.Context) { app.Quit() })
 	t.tray.SetMenu(menu)
@@ -75,9 +82,29 @@ func setupTray(app *application.App, mainWindow *application.WebviewWindow, sett
 		if ch, ok := e.Data.(map[string]any); ok && ch["key"] == "tray" {
 			on, _ := ch["value"].(bool)
 			t.setVisible(on)
+		} else if ok && ch["key"] == "phoneButtons" {
+			t.refreshHandOver()
 		}
 	})
 	return t
+}
+
+// move asks GoobLink to move the music (to: "device" or "source").
+func (t *Tray) move(to string) {
+	if d, _, _ := t.music.handOver(); d != nil {
+		if err := t.music.MoveMusic(d.Via, d.ID, to); err != nil {
+			log.Printf("hand-over: %v", err)
+		}
+	}
+}
+
+// refreshHandOver shows the hand-over entries that make sense now.
+func (t *Tray) refreshHandOver() {
+	_, to, from := t.music.handOver()
+	application.InvokeAsync(func() {
+		t.toPhone.SetHidden(!to)
+		t.fromPhone.SetHidden(!from)
+	})
 }
 
 func (t *Tray) setVisible(on bool) {

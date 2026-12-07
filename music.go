@@ -28,6 +28,9 @@ type Music struct {
 	appFolder   string
 	// canTellMetered: the system says whether the network is metered (the switch in Settings > Downloads)
 	canTellMetered bool
+	// previewPhone: a development instance pretends a linked phone is offered (GOOBMUSIC_PREVIEW_PHONE), so the
+	// hand-over buttons can be looked at without being a media source
+	previewPhone bool
 }
 
 func ctx() (context.Context, context.CancelFunc) {
@@ -333,7 +336,41 @@ func (m *Music) RestoreQueue(q core.SavedQueue) error { return m.c.RestoreQueue(
 func (m *Music) NowPlaying() core.NowPlaying          { return m.c.NowPlaying() }
 func (m *Music) Queue() core.QueueView                { return m.c.Queue() }
 func (m *Music) Lyrics() core.LyricsView              { return m.c.Lyrics() }
-func (m *Music) SourceStatus() core.SourceStatus      { return m.c.SourceStatus() }
+func (m *Music) SourceStatus() core.SourceStatus {
+	st := m.c.SourceStatus()
+	if m.previewPhone {
+		st.Devices = append(st.Devices, core.Device{Via: "preview", ID: "phone", Name: "Phone", Kind: "phone", App: "GoobLink", Reachable: true, Playing: true})
+	}
+	return st
+}
+
+// MoveMusic asks the app that offers a device (GoobLink: the phone) to move the music: to "device" (what plays
+// here goes there) or "source" (what the device plays comes here).
+func (m *Music) MoveMusic(via, device, to string) error {
+	if m.previewPhone && via == "preview" {
+		return nil
+	}
+	return m.c.MoveMusic(via, device, to)
+}
+
+// handOver is the device the hand-over buttons and menu entries use, and which of them make sense now: "to"
+// while something plays here, "from" while the device plays. nil when they are switched off or no app offers a
+// device that can be reached now.
+func (m *Music) handOver() (d *core.Device, to, from bool) {
+	if !m.settings.Bool("phoneButtons", true) {
+		return nil, false, false
+	}
+	for _, x := range m.SourceStatus().Devices {
+		if x.Reachable {
+			d = &x
+			break
+		}
+	}
+	if d == nil {
+		return nil, false, false
+	}
+	return d, m.c.NowPlaying().Playback == "playing", d.Playing
+}
 
 // --- cover art, served to the page at /cover/<id>?size=<px> so no URL with the login reaches it ---
 

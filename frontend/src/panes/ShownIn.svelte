@@ -1,4 +1,5 @@
-<!-- Settings → Shown in: whether GoobBar and GoobLink may show what's playing, and which of them are connected; on
+<!-- Settings → Shown in: whether GoobBar and GoobLink may show what's playing, the hand-over buttons for GoobLink's
+     phone, and which of them are connected; on
      Linux also whether the desktop sees the player (MPRIS: media keys, panels, playerctl). -->
 <script>
   import { SettingsPane, SettingsGroup, SettingsRow, Switch, Notice } from '@goobkit/ui'
@@ -19,6 +20,11 @@
   </SettingsGroup>
 
   {#if settings.shareNowPlaying}
+    <SettingsGroup title="Phone" footer="While GoobLink is linked to your phone, buttons beside Settings and in the menu bar menu move the music to the phone, or bring what the phone plays here.">
+      <SettingsRow title="Buttons to move music to and from the phone">
+        <Switch checked={settings.phoneButtons} onchange={(on) => setSetting('phoneButtons', on)} />
+      </SettingsRow>
+    </SettingsGroup>
     {#if music.source.problem}
       <Notice tone="warning">{music.source.problem}</Notice>
     {:else}
