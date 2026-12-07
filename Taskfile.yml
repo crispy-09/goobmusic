@@ -38,11 +38,13 @@ tasks:
     summary: Regenerates the build assets from build/config.yml, then puts back what Wails' generator gets wrong for a Goob app
     cmds:
       - task: common:update:build-assets
-      # The generator writes a maintainer taken from git, Wails' homepage, and iOS / Android projects.
+      # The generator writes a maintainer taken from git, Wails' homepage, iOS / Android projects, and the stock
+      # Docker and AppImage scripts (they download unpinned code and no Goob build uses them). It may also bring back
+      # the Docker, AppImage and Puppertino tasks in the Taskfiles: take those out again.
       - |
         sed -i.bak -e 's|^maintainer:.*|maintainer: "{{.MAINTAINER}}"|' -e '/^homepage:/d' build/linux/nfpm/nfpm.yaml
         rm -f build/linux/nfpm/nfpm.yaml.bak
-        rm -rf build/ios build/android
+        rm -rf build/ios build/android build/docker build/linux/appimage
 
   dev:
     summary: Runs the application in development mode
@@ -54,11 +56,6 @@ tasks:
     cmds:
       - task: windows:install:msix:tools
 
-  setup:docker:
-    summary: Builds Docker image for cross-compilation (~800MB download)
-    cmds:
-      - task: common:setup:docker
-
   build:server:
     summary: Builds the application in server mode (no GUI, HTTP server only)
     cmds:
@@ -68,13 +65,3 @@ tasks:
     summary: Runs the application in server mode
     cmds:
       - task: common:run:server
-
-  build:docker:
-    summary: Builds a Docker image for server mode deployment
-    cmds:
-      - task: common:build:docker
-
-  run:docker:
-    summary: Builds and runs the Docker image
-    cmds:
-      - task: common:run:docker
