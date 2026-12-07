@@ -6,6 +6,7 @@ import { Settings } from '../../bindings/goobmusic/index.js'
 
 export const defaults = {
   tray: true, // show the menu bar / tray icon
+  dock: true, // macOS: the Dock icon; off = menu bar only, in the Dock while the window is open
   volume: 0.8, // 0..1; the player follows it (main.go reads the same default)
   gapless: true, // start the next song with no gap
   scrobble: true, // report plays to the server

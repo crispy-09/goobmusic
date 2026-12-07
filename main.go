@@ -249,6 +249,19 @@ func main() {
 		}
 	}
 	rememberSize(mainWindow, settings)
+
+	// The Dock icon (macOS; General > "Show in the Dock", on by default). Off: the app lives in the menu bar and is
+	// in the Dock only while its window is open. Without the menu bar icon the Dock icon stays, or there would be
+	// no way back to the app.
+	dockIcon = func(windowOpen bool) {
+		setDockIcon(windowOpen || settings.Bool("dock", true) || !tray.Visible())
+	}
+	app.Event.On("settings:changed", func(e *application.CustomEvent) {
+		if ch, ok := e.Data.(map[string]any); ok && (ch["key"] == "dock" || ch["key"] == "tray") {
+			dockIcon(mainWindow.IsVisible())
+		}
+	})
+	app.Event.OnApplicationEvent(events.Common.ApplicationStarted, func(*application.ApplicationEvent) { dockIcon(!startHidden) })
 	devName := ""
 	if dev {
 		devName = inst
@@ -262,6 +275,7 @@ func main() {
 		e.Cancel()
 		if tray.Visible() {
 			mainWindow.Hide()
+			dockIcon(false)
 		} else {
 			app.Quit()
 		}
@@ -296,11 +310,15 @@ func rememberSize(w *application.WebviewWindow, settings *Settings) {
 	})
 }
 
+// dockIcon sets the Dock icon for the main window being open or not (set in main once the tray exists).
+var dockIcon = func(windowOpen bool) {}
+
 // showMain brings the main window forward from wherever it is (hidden, minimised, behind other windows).
 func showMain(w *application.WebviewWindow) {
 	if w == nil {
 		return
 	}
+	dockIcon(true)
 	application.InvokeAsync(func() {
 		if w.IsMinimised() {
 			w.UnMinimise()
@@ -329,6 +347,7 @@ func toggleMain(w *application.WebviewWindow, trayVisible func() bool) {
 		switch {
 		case runtime.GOOS == "darwin":
 			application.Get().Hide()
+			dockIcon(false)
 		case trayVisible():
 			w.Hide()
 		default:

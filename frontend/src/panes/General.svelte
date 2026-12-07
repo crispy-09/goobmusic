@@ -25,6 +25,11 @@
     <SettingsRow title={mac ? 'Show in the menu bar' : 'Show in the tray'}>
       <Switch checked={settings.tray} onchange={(on) => setSetting('tray', on)} />
     </SettingsRow>
+    {#if mac}
+      <SettingsRow title="Show in the Dock" description="Off: GoobMusic lives in the menu bar, and is in the Dock only while its window is open.">
+        <Switch checked={settings.dock} disabled={!settings.tray} onchange={(on) => setSetting('dock', on)} />
+      </SettingsRow>
+    {/if}
   </SettingsGroup>
 
   <SettingsGroup title="Playlists">

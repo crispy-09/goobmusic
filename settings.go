@@ -91,7 +91,7 @@ func (s *Settings) String(key, def string) string {
 // download folder changes only through ChooseDownloadFolder (which prepares the folder), and the window size and
 // "downloads paused" only through Go.
 var pageSettings = map[string]func(any) bool{
-	"tray": isBool, "gapless": isBool, "scrobble": isBool, "shareLevels": isBool, "shareNowPlaying": isBool,
+	"tray": isBool, "dock": isBool, "gapless": isBool, "scrobble": isBool, "shareLevels": isBool, "shareNowPlaying": isBool,
 	"phoneButtons": isBool, "mpris": isBool, "rememberQueue": isBool, "sharedPlaylists": isBool, "lyrics": isBool,
 	"lyricsFollow": isBool, "lyricsWords": isBool, "downloads": isBool, "downloadKeep": isBool, "downloadUnmetered": isBool,
 	"volume":          numberIn(0, 1),
