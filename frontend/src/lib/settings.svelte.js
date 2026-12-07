@@ -10,6 +10,8 @@ export const defaults = {
   volume: 0.8, // 0..1; the player follows it (main.go reads the same default)
   gapless: true, // start the next song with no gap
   scrobble: true, // report plays to the server
+  scrobbleListenBrainz: false, // send plays to ListenBrainz directly (its login: Scrobbling, scrobbling.go)
+  scrobbleLastfm: false, // send plays to Last.fm directly
   shareLevels: true, // send sound levels to visualisers (GoobBar and others) while one listens
   shareNowPlaying: true, // serve as a media source for GoobBar and GoobLink
   phoneButtons: true, // hand-over buttons (top bar and tray menu) while GoobLink offers a linked phone
