@@ -2,6 +2,7 @@ package core
 
 import (
 	"errors"
+	"strings"
 	"time"
 
 	"goobmusic/internal/player"
@@ -16,7 +17,8 @@ func (c *Core) entry(it queue.Item) player.Entry {
 			return player.Entry{UID: it.UID, URL: f}
 		}
 	}
-	return player.Entry{UID: it.UID, URL: c.client.StreamURL(it.Song.ID)}
+	// the server sends the file as it is (no format asked for), so a FLAC file can seek by its seek table
+	return player.Entry{UID: it.UID, URL: c.client.StreamURL(it.Song.ID), FastSeek: strings.EqualFold(it.Song.Suffix, "flac")}
 }
 
 // loadLocked loads the queue's current item into mpv, with what follows it for gapless playback.

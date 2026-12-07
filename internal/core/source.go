@@ -454,16 +454,26 @@ type lookup struct {
 	known bool
 }
 
-// PlayItems is the contract's hand-over: find each item in the library (by id when the items are ours, else by
-// external ids, else by title, artist, album and duration), replace the queue with what was found, shuffle off,
-// and start at the start item (or the next one found, or the last one before it). Playback starts as soon as the
-// start item is found; items still being looked up then are added in their place when found. The reply comes once
-// the start item is open and able to play (or failed to open).
+// PlayItems is the contract's hand-over: find each item (among the downloaded songs first, then on the server: by
+// id when the items are ours, else by external ids, else by title, artist, album and duration), replace the queue
+// with what was found, shuffle off, and start at the start item (or the next one found, or the last one before it).
+//
+// Only the start item is looked up before playback starts: the rest are looked up once it is open (so they don't
+// compete with it for the server), in order, and added in their place as they are found. A later hand-over or any
+// other new queue stops that. The reply comes once the start item is open and able to play (or failed to open).
 func (c *Core) PlayItems(ctx context.Context, req ms.PlayItems) (ms.PlayItemsResult, error) {
 	received := time.Now()
 	cl := c.Client()
 	if cl == nil {
 		return ms.PlayItemsResult{}, ms.Errorf(ms.CodeNotFound, "GoobMusic isn't signed in to a server")
+	}
+	c.mu.Lock()
+	c.handGen++
+	hand := c.handGen
+	c.mu.Unlock()
+	var local []subsonic.Song
+	if c.opts.Offline != nil {
+		local = c.opts.Offline.Songs()
 	}
 	n := len(req.Items)
 	results := make([]lookup, n)
@@ -472,33 +482,44 @@ func (c *Core) PlayItems(ctx context.Context, req ms.PlayItems) (ms.PlayItemsRes
 	for i := range done {
 		done[i] = make(chan struct{})
 	}
-	lookCtx, cancelLook := context.WithTimeout(context.Background(), 60*time.Second)
-	sem := make(chan struct{}, 6)
-	// the start item first, then the rest in order
-	order := []int{req.Start}
-	for i := 0; i < n; i++ {
-		if i != req.Start {
-			order = append(order, i)
+	lookCtx, cancelLook := context.WithTimeout(context.Background(), 90*time.Second)
+	find := func(i int, eager bool) {
+		defer close(done[i])
+		var s *subsonic.Song
+		if lookCtx.Err() == nil {
+			s = c.findItem(lookCtx, cl, local, req.Items[i], req.OwnIDs, eager)
 		}
+		mu.Lock()
+		results[i] = lookup{song: s, known: true}
+		mu.Unlock()
 	}
-	var wg sync.WaitGroup
-	for _, i := range order {
-		wg.Add(1)
-		go func(i int) {
-			defer wg.Done()
-			defer close(done[i])
-			sem <- struct{}{}
-			defer func() { <-sem }()
-			s := c.findItem(lookCtx, cl, req.Items[i], req.OwnIDs)
-			mu.Lock()
-			results[i] = lookup{song: s, known: true}
-			mu.Unlock()
-		}(i)
+	// The rest, in order, a few at a time; started once (after the start item opened, or at once when the start
+	// item wasn't found and another one is needed to start with).
+	var restOnce sync.Once
+	startRest := func() {
+		restOnce.Do(func() {
+			go func() {
+				sem := make(chan struct{}, 4)
+				var wg sync.WaitGroup
+				for i := 0; i < n; i++ {
+					if i == req.Start {
+						continue
+					}
+					sem <- struct{}{}
+					wg.Add(1)
+					go func(i int) {
+						defer wg.Done()
+						defer func() { <-sem }()
+						find(i, false)
+					}(i)
+				}
+				wg.Wait()
+				cancelLook()
+			}()
+		})
 	}
-	all := make(chan struct{})
-	go func() { wg.Wait(); close(all); cancelLook() }()
+	go find(req.Start, true)
 
-	// the start item; if it isn't in the library, the rest (a fallback is needed). Keep time for opening.
 	budget, cancel := context.WithTimeout(ctx, 11*time.Second)
 	defer cancel()
 	select {
@@ -508,13 +529,24 @@ func (c *Core) PlayItems(ctx context.Context, req ms.PlayItems) (ms.PlayItemsRes
 	mu.Lock()
 	startFound := results[req.Start].song != nil
 	mu.Unlock()
-	if !startFound {
+	foundIn := time.Since(received)
+	if !startFound && n > 1 {
+		// not in the library: the others are needed now, to start with the next one found
+		startRest()
+		all := make(chan struct{})
+		go func() {
+			for _, d := range done {
+				<-d
+			}
+			close(all)
+		}()
 		select {
 		case <-all:
 		case <-budget.Done():
 		}
 	}
 	if ctx.Err() != nil {
+		cancelLook()
 		return ms.PlayItemsResult{}, ctx.Err()
 	}
 
@@ -537,6 +569,7 @@ func (c *Core) PlayItems(ctx context.Context, req ms.PlayItems) (ms.PlayItemsRes
 		}
 	}
 	if found == 0 {
+		cancelLook()
 		if pending > 0 {
 			return ms.PlayItemsResult{}, ms.Errorf(ms.CodeBusy, "Still looking for these songs")
 		}
@@ -569,6 +602,12 @@ func (c *Core) PlayItems(ctx context.Context, req ms.PlayItems) (ms.PlayItemsRes
 		position = 0
 	}
 	c.mu.Lock()
+	if c.handGen != hand {
+		// a newer hand-over arrived while this one looked its song up: that one wins
+		c.mu.Unlock()
+		cancelLook()
+		return ms.PlayItemsResult{}, ms.Errorf(ms.CodeBusy, "Another hand-over replaced this one")
+	}
 	c.q.SetInOrder(songs, startAt)
 	c.queueGen++
 	c.setOriginLocked(nil, nil) // a hand-over has no known origin
@@ -586,8 +625,12 @@ func (c *Core) PlayItems(ctx context.Context, req ms.PlayItems) (ms.PlayItemsRes
 	c.mu.Unlock()
 	c.queueChanged()
 	c.trackChanged()
+	loading := time.Now()
 	if pending > 0 {
-		go c.placeLate(gen, snapshot, done, &mu, results, uids)
+		go c.placeLate(gen, n, snapshot, done, &mu, results, uids, cancelLook, received)
+	} else {
+		cancelLook()
+		c.opts.Logf("hand-over: %d of %d songs found, %d not", found, n, missing)
 	}
 	// reply when the start item is open, within the request's deadline
 	wait, cancelWait := context.WithTimeout(ctx, 14*time.Second-time.Since(received))
@@ -600,6 +643,9 @@ func (c *Core) PlayItems(ctx context.Context, req ms.PlayItems) (ms.PlayItemsRes
 	c.mu.Lock()
 	delete(c.openWait, startUID)
 	c.mu.Unlock()
+	startRest() // the rest of the queue, now that the song is open
+	c.opts.Logf("hand-over: the song was found in %d ms and opened in %d ms; %d songs still to look up",
+		foundIn.Milliseconds(), time.Since(loading).Milliseconds(), pending)
 	if openErr != nil {
 		return ms.PlayItemsResult{}, ms.Errorf(ms.CodeInternal, "The song couldn't be played")
 	}
@@ -607,11 +653,17 @@ func (c *Core) PlayItems(ctx context.Context, req ms.PlayItems) (ms.PlayItemsRes
 }
 
 // placeLate adds items found after playback started, in their hand-over order: after the nearest earlier item
-// still in the queue, else before the nearest later one, else at the end. It gives up as soon as the queue is
-// replaced (by the user or another hand-over).
-func (c *Core) placeLate(gen uint64, snapshot []lookup, done []chan struct{}, mu *sync.Mutex, results []lookup, uids map[int]uint64) {
+// still in the queue, else before the nearest later one, else at the end. An item that wasn't found is skipped
+// and the ones after it still come. It gives up (and stops the lookups) as soon as the queue is replaced (by the
+// user or another hand-over).
+func (c *Core) placeLate(gen uint64, n int, snapshot []lookup, done []chan struct{}, mu *sync.Mutex, results []lookup, uids map[int]uint64, stop func(), began time.Time) {
+	defer stop()
+	added, missing := 0, 0
 	for i, r := range snapshot {
 		if r.known {
+			if r.song == nil {
+				missing++
+			}
 			continue
 		}
 		<-done[i]
@@ -619,11 +671,13 @@ func (c *Core) placeLate(gen uint64, snapshot []lookup, done []chan struct{}, mu
 		s := results[i].song
 		mu.Unlock()
 		if s == nil {
+			missing++
 			continue
 		}
 		c.mu.Lock()
 		if c.queueGen != gen {
 			c.mu.Unlock()
+			c.opts.Logf("hand-over: the queue was replaced; %d songs added before that", added)
 			return
 		}
 		at := -1
@@ -648,15 +702,28 @@ func (c *Core) placeLate(gen uint64, snapshot []lookup, done []chan struct{}, mu
 		c.followLocked()
 		c.mu.Unlock()
 		c.queueChanged()
+		added++
 	}
+	c.opts.Logf("hand-over: %d of %d songs found, %d not (the rest took %d ms)", n-missing, n, missing, time.Since(began).Milliseconds())
 }
 
-// findItem looks one hand-over item up in the library.
-func (c *Core) findItem(ctx context.Context, cl *subsonic.Client, it ms.PlayItem, ownIDs bool) *subsonic.Song {
+// findItem looks one hand-over item up: among the downloaded songs first, then on the server. eager (the song to
+// start with) asks the server its questions at once rather than one after another, to answer sooner.
+func (c *Core) findItem(ctx context.Context, cl *subsonic.Client, local []subsonic.Song, it ms.PlayItem, ownIDs, eager bool) *subsonic.Song {
 	if ownIDs && it.ID != "" {
+		for i := range local {
+			if local[i].ID == it.ID {
+				s := local[i]
+				return &s
+			}
+		}
 		if s, err := cl.Song(ctx, it.ID); err == nil && s.ID != "" {
 			return &s
 		}
+	}
+	if best, score := bestMatch(it, local); score >= 10 {
+		s := *best
+		return &s
 	}
 	// the title as given, then without bracketed parts ("(Remastered)"), then the artist's songs
 	queries := []string{it.Title}
@@ -666,24 +733,51 @@ func (c *Core) findItem(ctx context.Context, cl *subsonic.Client, it ms.PlayItem
 	if it.Artist != "" {
 		queries = append(queries, it.Artist)
 	}
+	type answer struct {
+		songs []subsonic.Song
+		err   error
+	}
+	answers := make([]chan answer, len(queries))
+	ask := func(k int) {
+		res, err := cl.Search(ctx, queries[k], 40, 0, 0, 0)
+		answers[k] <- answer{res.Songs, err}
+	}
+	for k := range queries {
+		answers[k] = make(chan answer, 1)
+		if eager {
+			go ask(k)
+		}
+	}
 	var best *subsonic.Song
 	bestScore := 0
-	for _, q := range queries {
-		res, err := cl.Search(ctx, q, 40, 0, 0, 0)
-		if err != nil {
+	for k := range queries {
+		if !eager {
+			ask(k)
+		}
+		a := <-answers[k]
+		if a.err != nil {
 			return best
 		}
-		for i := range res.Songs {
-			s := &res.Songs[i]
-			if score := matchScore(it, s); score > bestScore {
-				best, bestScore = s, score
-			}
+		if s, score := bestMatch(it, a.songs); score > bestScore {
+			best, bestScore = s, score
 		}
 		if bestScore >= 10 { // at least the title matched
 			return best
 		}
 	}
 	return nil
+}
+
+// bestMatch is the song in list that matches the item best, with its score (0: none).
+func bestMatch(it ms.PlayItem, list []subsonic.Song) (*subsonic.Song, int) {
+	var best *subsonic.Song
+	bestScore := 0
+	for i := range list {
+		if score := matchScore(it, &list[i]); score > bestScore {
+			best, bestScore = &list[i], score
+		}
+	}
+	return best, bestScore
 }
 
 // matchScore: an external id that agrees decides; else the title must match, and artist, album and duration add.

@@ -93,6 +93,7 @@ type Core struct {
 	resumeAt     float64 // where Play resumes the current item when nothing is loaded
 	playSeq      uint64  // one per play of an item (a repeat is a new play), for scrobbling
 	queueGen     uint64  // one per queue replacement; late hand-over finds belong to one generation
+	handGen      uint64  // one per hand-over request: a newer one wins over one still looking its song up
 	openWait     map[uint64]chan error
 	srcMu        sync.Mutex // StartSource and StopSource one at a time
 	art          artCache

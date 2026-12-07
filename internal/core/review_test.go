@@ -10,6 +10,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"strings"
+	"sync"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -282,3 +283,84 @@ func TestExtensionsRetry(t *testing.T) {
 
 // keep io imported for the slow writer's interface checks
 var _ io.Writer = (*slowWriter)(nil)
+
+// A hand-over looks up only its start item before it starts; the rest are looked up after the song opened, in
+// order, and an item that isn't found is skipped without losing the ones after it.
+func TestHandOverStartsFirst(t *testing.T) {
+	type query struct {
+		q  string
+		at time.Time
+	}
+	var mu sync.Mutex
+	var queries []query
+	inner := mock.Handler()
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if q := r.URL.Query().Get("query"); q != "" {
+			mu.Lock()
+			queries = append(queries, query{q, time.Now()})
+			mu.Unlock()
+			if q == "Calibrated Morning" {
+				time.Sleep(300 * time.Millisecond)
+			}
+		}
+		inner.ServeHTTP(w, r)
+	}))
+	t.Cleanup(srv.Close)
+	f := setupWith(t, srv.URL, true)
+	items := []any{
+		map[string]any{"title": "Calibrated Morning", "artist": "The Fixtures"},
+		map[string]any{"title": "Bracket Weather", "artist": "The Fixtures"},
+		map[string]any{"title": "Nothing Like This", "artist": "Nobody"},
+		map[string]any{"title": "Placeholder Garden", "artist": "The Fixtures"},
+	}
+	sent := time.Now()
+	r := f.req(t, map[string]any{"type": "playItems", "start": 0, "paused": true, "items": items})
+	replied := time.Now()
+	if r["type"] != "ok" || r["found"] != 1.0 || r["pending"] != 3.0 {
+		t.Fatalf("reply: %v", r)
+	}
+	mu.Lock()
+	for _, q := range queries {
+		if (q.q == "Bracket Weather" || q.q == "Nothing Like This" || q.q == "Placeholder Garden") && q.at.Before(replied) {
+			t.Errorf("another item was looked up %v after the request, before the reply (%v)", q.at.Sub(sent), replied.Sub(sent))
+		}
+	}
+	mu.Unlock()
+	deadline := time.Now().Add(5 * time.Second)
+	for len(f.c.Queue().Items) < 3 && time.Now().Before(deadline) {
+		time.Sleep(20 * time.Millisecond)
+	}
+	var ids []string
+	for _, it := range f.c.Queue().Items {
+		ids = append(ids, it.Song.ID)
+	}
+	if got := strings.Join(ids, ","); got != "tr-0002,tr-0001,tr-0003" {
+		t.Errorf("queue after the late finds: %s", got)
+	}
+}
+
+// A newer hand-over (from another consumer) that arrives while an older one still looks its song up wins: the older one doesn't replace
+// the queue after it.
+func TestNewerHandOverWins(t *testing.T) {
+	ctl := newCtl(t)
+	ctl.slowFor = 800 * time.Millisecond
+	ctl.slowTitle.Store("Calibrated Morning")
+	f := setupWith(t, ctl.srv.URL, true)
+	slow := make(chan map[string]any, 1)
+	go func() {
+		slow <- f.req(t, map[string]any{"type": "playItems", "start": 0, "paused": true,
+			"items": []any{map[string]any{"title": "Calibrated Morning", "artist": "The Fixtures"}}})
+	}()
+	time.Sleep(200 * time.Millisecond)
+	// from another consumer (each connection's commands run in turn, so not through the same one)
+	if _, err := f.c.PlayItems(context.Background(), ms.PlayItems{Paused: true,
+		Items: []ms.PlayItem{{Title: "Bracket Weather", Artist: "The Fixtures"}}}); err != nil {
+		t.Fatalf("newer: %v", err)
+	}
+	if r := <-slow; r["code"] != "busy" {
+		t.Errorf("older: %v", r)
+	}
+	if q := f.c.Queue(); len(q.Items) != 1 || q.Items[0].Song.ID != "tr-0001" {
+		t.Errorf("queue: %+v", q.Items)
+	}
+}

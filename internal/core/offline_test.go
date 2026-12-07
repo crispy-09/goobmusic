@@ -192,3 +192,31 @@ func TestOfflineStartPlaysDownloads(t *testing.T) {
 		t.Error("the server is back but the core doesn't know")
 	}
 }
+
+// A hand-over finds downloaded songs without asking the server.
+func TestHandOverPrefersDownloads(t *testing.T) {
+	srv := newRestartable(t)
+	kc := &memKeychain{m: map[string][]byte{}}
+	a, ma := newOfflineCore(t, kc, t.TempDir(), filepath.Join(t.TempDir(), "queue.json"))
+	if err := a.SignIn(context.Background(), srv.url(), mocksubsonic.User, mocksubsonic.Password); err != nil {
+		t.Fatal(err)
+	}
+	if err := ma.Add(context.Background(), offline.KindAlbum, "al-1", true); err != nil {
+		t.Fatal(err)
+	}
+	waitFor(t, "the album", 20*time.Second, func() bool { c := ma.Kept(offline.KindAlbum, "al-1"); return c != nil && c.Done == c.Total })
+	_, songs, _ := a.Client().Album(context.Background(), "al-1")
+	searches := srv.mock.Requests("search3")
+	var items []ms.PlayItem
+	for _, s := range songs[:3] {
+		items = append(items, ms.PlayItem{Title: s.Title, Artist: s.Artist})
+	}
+	r, err := a.PlayItems(context.Background(), ms.PlayItems{Items: items, Paused: true})
+	if err != nil || r.Started != 0 {
+		t.Fatalf("%+v %v", r, err)
+	}
+	waitFor(t, "the rest", 5*time.Second, func() bool { return len(a.Queue().Items) == 3 })
+	if n := srv.mock.Requests("search3") - searches; n != 0 {
+		t.Errorf("the server was searched %d times for downloaded songs", n)
+	}
+}

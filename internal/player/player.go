@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"math"
 	"strconv"
+	"strings"
 	"sync"
 	"time"
 )
@@ -26,6 +27,22 @@ type Options struct {
 type Entry struct {
 	UID uint64
 	URL string
+	// FastSeek: a FLAC stream, opened and sought with the file's seek table (one request to the server) instead of
+	// ffmpeg's default binary search (several, each a new connection). Only for FLAC: for other formats ffmpeg's
+	// fast seeking guesses and the position would be off.
+	FastSeek bool
+}
+
+// fileOptions are an entry's per-file mpv options, with start when it is above 0.
+func fileOptions(e Entry, start float64) string {
+	var opts []string
+	if start > 0 {
+		opts = append(opts, "start="+strconv.FormatFloat(start, 'f', 3, 64))
+	}
+	if e.FastSeek {
+		opts = append(opts, "demuxer-lavf-o=fflags=+fastseek")
+	}
+	return strings.Join(opts, ",")
 }
 
 // EventKind says what happened.
@@ -245,8 +262,8 @@ func (p *Player) Load(cur Entry, next *Entry, start float64, paused bool) error 
 	defer p.mu.Unlock()
 	p.st.Paused = paused
 	args := []string{"loadfile", cur.URL, "replace"}
-	if start > 0 {
-		args = append(args, "-1", "start="+strconv.FormatFloat(start, 'f', 3, 64))
+	if o := fileOptions(cur, start); o != "" {
+		args = append(args, "-1", o)
 	}
 	if err := p.m.command(args...); err != nil {
 		return err
@@ -315,7 +332,11 @@ func (p *Player) appendNextLocked(next *Entry) error {
 	if next == nil {
 		return nil
 	}
-	if err := p.m.command("loadfile", next.URL, "append"); err != nil {
+	args := []string{"loadfile", next.URL, "append"}
+	if o := fileOptions(*next, 0); o != "" {
+		args = append(args, "-1", o)
+	}
+	if err := p.m.command(args...); err != nil {
 		return err
 	}
 	return p.registerLocked(next.UID)
