@@ -1,11 +1,14 @@
-<!-- Settings → Shown in: whether GoobBar and GoobLink may show what's playing, and which of them are connected. -->
+<!-- Settings → Shown in: whether GoobBar and GoobLink may show what's playing, and which of them are connected; on
+     Linux also whether the desktop sees the player (MPRIS: media keys, panels, playerctl). -->
 <script>
   import { SettingsPane, SettingsGroup, SettingsRow, Switch, Notice } from '@goobkit/ui'
   import Cast from '@lucide/svelte/icons/cast'
+  import { System } from '@wailsio/runtime'
   import { settings, setSetting } from '../lib/settings.svelte.js'
   import { music } from '../lib/music.svelte.js'
 
   const consumers = $derived(music.source.consumers ?? [])
+  const linux = System.IsLinux()
 </script>
 
 <SettingsPane title="Shown in">
@@ -29,6 +32,14 @@
         {/if}
       </SettingsGroup>
     {/if}
+  {/if}
+
+  {#if linux}
+    <SettingsGroup title="Desktop" footer="Media keys, the desktop's panels and tools such as playerctl can show the song and play, pause or skip.">
+      <SettingsRow title="Show what's playing to the desktop">
+        <Switch checked={settings.mpris} onchange={(on) => setSetting('mpris', on)} />
+      </SettingsRow>
+    </SettingsGroup>
   {/if}
 </SettingsPane>
 

@@ -104,6 +104,8 @@ func main() {
 	}
 	// a consumer's `show` (GoobBar's Library button): set once the window exists
 	var showWindow func(toggle bool)
+	// MPRIS on Linux (mpris_linux.go; nothing elsewhere): set once the window exists
+	var mprisRef atomic.Pointer[mprisLink]
 	music, err := core.New(core.Options{
 		ShowWindow: func(toggle bool) {
 			if showWindow != nil {
@@ -127,6 +129,9 @@ func main() {
 		OnChange: func(what string) {
 			if app != nil {
 				app.Event.Emit("music:changed", what)
+			}
+			if m := mprisRef.Load(); m != nil {
+				m.Changed(what)
 			}
 		},
 		Logf: log.Printf,
@@ -171,6 +176,10 @@ func main() {
 			} else {
 				music.StopSource()
 			}
+		case "mpris":
+			if m := mprisRef.Load(); m != nil {
+				m.Set(on)
+			}
 		}
 	}
 
@@ -186,6 +195,9 @@ func main() {
 		},
 		// Quitting takes GoobMusic off the Touch Bar and the phone at once (the descriptor and socket go first).
 		OnShutdown: func() {
+			if m := mprisRef.Load(); m != nil {
+				m.Close()
+			}
 			music.Close()
 			downloads.Close() // a download in progress keeps its part, resumed at the next start
 		},
@@ -226,6 +238,12 @@ func main() {
 		}
 	}
 	rememberSize(mainWindow, settings)
+	devName := ""
+	if dev {
+		devName = inst
+	}
+	mprisRef.Store(newMPRIS(music, settings, devName, func() { showMain(mainWindow) }, func() { app.Quit() }))
+	mprisRef.Load().Set(settings.Bool("mpris", true))
 
 	// Closing the window hides it while the tray icon is shown (the app keeps running there); without the icon,
 	// closing the window quits.

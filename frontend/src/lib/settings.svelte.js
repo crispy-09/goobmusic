@@ -11,6 +11,7 @@ export const defaults = {
   scrobble: true, // report plays to the server
   shareLevels: true, // send sound levels to visualisers (GoobBar and others) while one listens
   shareNowPlaying: true, // serve as a media source for GoobBar and GoobLink
+  mpris: true, // Linux: the player on the session bus (MPRIS), for media keys and the desktop's panels
   rememberQueue: true, // keep the queue, the song and its position across restarts
   sharedPlaylists: false, // also list playlists other users made public
   lyrics: true, // show lyrics in Now Playing

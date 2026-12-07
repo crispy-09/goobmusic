@@ -231,6 +231,12 @@ func (c *Core) editQueueItem(index int, itemID string, edit func(uid uint64) err
 
 // Artwork fetches cover art from the server and fits it into maxSize pixels and the contract's 512 KB. Fitted
 // pictures are kept (per cover and size) so several consumers asking for the same cover cost one fetch.
+// Artwork is the cover with that id, at most maxSize pixels (600 when 0), as consumers get it: from the art cache,
+// the downloads or the server. Also used for MPRIS on Linux.
+func (c *Core) Artwork(ctx context.Context, id string, maxSize int) (*ms.Artwork, error) {
+	return handler{c}.Artwork(ctx, id, maxSize)
+}
+
 func (h handler) Artwork(ctx context.Context, id string, maxSize int) (*ms.Artwork, error) {
 	c := h.c
 	cl := c.Client()
