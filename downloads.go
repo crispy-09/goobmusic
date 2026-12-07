@@ -120,7 +120,7 @@ func (m *Music) PauseDownloads(key string, on bool) {
 	if o, err := m.offline(); err == nil {
 		o.Pause(key, on)
 		if key == "" {
-			m.settings.Set("downloadPaused", on, "go")
+			m.settings.set("downloadPaused", on, "go")
 		}
 	}
 }
@@ -249,5 +249,5 @@ func (m *Music) ChooseDownloadFolder() (string, error) {
 	if err != nil {
 		return "", err
 	}
-	return use, m.settings.Set("downloadFolder", use, "go")
+	return use, m.settings.set("downloadFolder", use, "go")
 }

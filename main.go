@@ -78,7 +78,7 @@ func main() {
 		},
 		Online: func() bool { m := musicRef.Load(); return m != nil && m.Online() },
 		// a move to another folder failed: the setting goes back to where the downloads still are
-		FolderBack: func(folder string) { settings.Set("downloadFolder", folder, "go") },
+		FolderBack: func(folder string) { settings.set("downloadFolder", folder, "go") },
 		NetResult: func(err error) {
 			if m := musicRef.Load(); m != nil {
 				m.NetResult(err)
@@ -289,8 +289,8 @@ func rememberSize(w *application.WebviewWindow, settings *Settings) {
 			}
 			width, height := w.Size()
 			if width > 0 && height > 0 {
-				settings.Set("windowWidth", float64(width), "go")
-				settings.Set("windowHeight", float64(height), "go")
+				settings.set("windowWidth", float64(width), "go")
+				settings.set("windowHeight", float64(height), "go")
 			}
 		})
 	})
