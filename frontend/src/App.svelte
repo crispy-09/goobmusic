@@ -1,14 +1,14 @@
 <!--
-  The main window, a frame (components/FrameWindow) around a card. On the frame: the top bar (Back/Forward, the
-  search field, Settings), the sidebar (the library and the user's playlists), the right panel (queue or lyrics)
-  and the transport bar along the bottom. In the card (rounded, with a thin border, a step lighter than the frame):
-  one route at a time (lib/nav), and Now Playing and Settings as full views over it. Until there is a login, the
-  card holds the sign-in form (Settings stay reachable).
+  The main window, GoobKit's framed AppWindow. On the frame: the top bar (Back/Forward, the search field, Settings),
+  the sidebar (the library and the user's playlists), the right panel (queue or lyrics) and the transport bar along
+  the bottom. In the card (rounded, with a thin border, a step lighter than the frame): one route at a time
+  (lib/nav), and Now Playing and Settings as full views over it. The right panel's open or closed state doesn't
+  depend on the route: it stays beside Settings. Until there is a login, the card holds the sign-in form (Settings
+  stay reachable).
   Narrow windows: the sidebar shows icons only, and the right panel floats over the card.
 -->
 <script>
-  import { Toaster, onEscape } from '@goobkit/ui'
-  import FrameWindow from './components/FrameWindow.svelte'
+  import { AppWindow, Toaster, onEscape } from '@goobkit/ui'
   import { Events, System } from '@wailsio/runtime'
   import AppSidebar from './components/AppSidebar.svelte'
   import TopBar from './components/TopBar.svelte'
@@ -69,13 +69,12 @@
   const sidebarWidth = $derived(compact ? 76 : 232)
   // The panel docks beside the card while the card keeps at least 460 px; else it floats over it.
   const panelFloats = $derived(width - sidebarWidth - 320 < 460)
-  // Over Settings the panel is hidden; over Now Playing (which shows the lyrics itself) only the queue floats.
+  // The panel stays open whatever the card shows (Settings included), except the lyrics over Now Playing, which
+  // shows them itself. Now Playing covers only the card, so a docked queue stays beside it.
   const panelOpen = $derived(
-    signedIn && (settings.panel === 'queue' || settings.panel === 'lyrics') && nav.overlay !== 'settings' &&
+    signedIn && (settings.panel === 'queue' || settings.panel === 'lyrics') &&
       !(nav.overlay === 'nowplaying' && settings.panel === 'lyrics'),
   )
-  // Now Playing covers only the content column, so a docked queue stays beside it.
-  const panelFloating = $derived(panelFloats)
 
   // Toasts move up while the transport bar is shown.
   $effect(() => { document.documentElement.toggleAttribute('data-transport', signedIn) })
@@ -143,52 +142,38 @@
 
 <svelte:window onkeydown={keys} onmouseup={mouse} bind:innerWidth={width} />
 
-<FrameWindow {sidebarWidth}>
+{#snippet toolbar()}<TopBar bind:search {signedIn} {compact} />{/snippet}
+{#snippet transport()}<TransportBar />{/snippet}
+{#snippet panel()}<RightPanel overlay={panelFloats} />{/snippet}
+
+<AppWindow {sidebarWidth} {toolbar} bottom={signedIn ? transport : undefined} panel={panelOpen ? panel : undefined}>
   {#snippet sidebar()}<AppSidebar {compact} />{/snippet}
-  {#snippet toolbar()}<TopBar bind:search {signedIn} {compact} />{/snippet}
-  {#snippet bottom()}{#if signedIn}<TransportBar />{/if}{/snippet}
-  <div class="main" class:compact class:docked={panelOpen && !panelFloating} class:signedout={!signedIn}>
-    <div class="card">
-      <div class="stage">
-        {#if music.ready}
-          {#if !signedIn}
-            <SignIn />
-          {:else if View}
-            {#key nav.route}
-              <div class="view"><View route={nav.route} /></div>
-            {/key}
-          {:else}
-            <Empty text="This page isn't available." />
-          {/if}
+  <div class="page" class:compact>
+    <div class="stage">
+      {#if music.ready}
+        {#if !signedIn}
+          <SignIn />
+        {:else if View}
+          {#key nav.route}
+            <div class="view"><View route={nav.route} /></div>
+          {/key}
+        {:else}
+          <Empty text="This page isn't available." />
         {/if}
-        {#if nav.overlay === 'nowplaying' && signedIn}<NowPlayingView />{/if}
-      </div>
-      {#if nav.overlay === 'settings'}<SettingsView onshortcuts={() => (shortcutsOpen = true)} />{/if}
+      {/if}
+      {#if nav.overlay === 'nowplaying' && signedIn}<NowPlayingView />{/if}
     </div>
-    {#if panelOpen && !panelFloating}<RightPanel />{/if}
-    {#if panelOpen && panelFloating}<RightPanel overlay />{/if}
+    {#if nav.overlay === 'settings'}<SettingsView onshortcuts={() => (shortcutsOpen = true)} />{/if}
   </div>
-</FrameWindow>
+</AppWindow>
 <ShortcutsSheet bind:open={shortcutsOpen} />
 <Toaster />
 
 <style>
-  /* Beside the sidebar: the card, and the docked right panel on the frame. */
-  .main {
-    --content-pad: var(--space-7);
-    flex: 1; min-width: 0; min-height: 0; display: flex; position: relative; container: main / inline-size;
-    padding: 0 var(--space-5) var(--space-2) 0;
-  }
-  .main.docked { padding-right: 0; }
-  .main.signedout { padding-bottom: var(--space-5); }
-  .main.compact { --content-pad: var(--space-6); }
-  /* The card: the page's own ground. Inside it --bg is the card's colour, so everything drawn "on the window"
-     (headers fading to the background, sticky rows, Now Playing's wash) meets the card, not the frame. */
-  .card {
-    --bg: var(--card);
-    flex: 1; min-width: 0; min-height: 0; position: relative; overflow: hidden; isolation: isolate;
-    background: var(--bg); border: 1px solid var(--card-border); border-radius: var(--radius-xl);
-  }
+  /* In the card (AppWindow's; inside it --bg is the card's colour, so everything drawn "on the window" meets the
+     card): the route's view, and Now Playing and Settings over it. */
+  .page { --content-pad: var(--space-7); position: relative; }
+  .page.compact { --content-pad: var(--space-6); }
   .stage { position: absolute; inset: 0; overflow: hidden; container: content / inline-size; }
   .view { position: absolute; inset: 0; display: flex; flex-direction: column; overflow: hidden; background: var(--bg); }
   .view > :global(*) { flex: 1; min-height: 0; }

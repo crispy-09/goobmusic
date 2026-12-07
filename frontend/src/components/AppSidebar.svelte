@@ -1,6 +1,6 @@
 <!--
   The sidebar holds the library only: Home, the library's views, then the user's playlists by name with small
-  covers (the one playing is marked). `compact` (narrow windows) shows icons and covers only, named by tooltips.
+  covers and song counts (the one playing is marked). GoobKit's Sidebar size="lg" with two-line SidebarItems. `compact` (narrow windows) shows icons and covers only, named by tooltips.
   Signed out, it offers the sign-in alone.
 -->
 <script>
@@ -49,7 +49,7 @@
 </script>
 
 <div class="side" class:compact>
-  <Sidebar label="Library">
+  <Sidebar label="Library" size="lg">
     {#if signedIn}
       <span class="item" use:tooltip={compact ? 'Home' : ''}>
         <SidebarItem icon={House} label="Home" selected={at('home')} onclick={() => navigate({ view: 'home' })} />
@@ -64,24 +64,22 @@
         <p class="gk-sidebar-heading">Playlists</p>
         {#each playlists as p (p.id)}
           {@const on = isPlayingFrom('playlist', p.id)}
-          <button
-            type="button"
-            class="playlist"
-            class:selected={at('playlist', p.id)}
-            aria-current={at('playlist', p.id) ? 'page' : undefined}
-            use:tooltip={compact ? p.name : ''}
-            onclick={() => navigate({ view: 'playlist', id: p.id, title: p.name })}
-          >
-            <Cover id={p.coverArt} size={compact ? 32 : 34} px={80} radius="var(--radius-sm)" />
-            <span class="text">
-              <span class="name">{p.name || 'Untitled playlist'}</span>
-              {#if !compact}<span class="count">{p.songCount === 1 ? '1 song' : `${(p.songCount ?? 0).toLocaleString()} songs`}</span>{/if}
-            </span>
-            {#if on}
-              <span class="now" class:paused={!playing}><AudioLines size={13} strokeWidth={2.25} aria-hidden="true" /></span>
-              <span class="gk-visually-hidden">{playing ? ', playing' : ', paused'}</span>
-            {/if}
-          </button>
+          <span class="item" use:tooltip={compact ? p.name : ''}>
+            <SidebarItem
+              label={p.name || 'Untitled playlist'}
+              subtitle={p.songCount === 1 ? '1 song' : `${(p.songCount ?? 0).toLocaleString()} songs`}
+              selected={at('playlist', p.id)}
+              onclick={() => navigate({ view: 'playlist', id: p.id, title: p.name })}
+            >
+              {#snippet leading()}<Cover id={p.coverArt} size={compact ? 32 : 34} px={80} radius="var(--radius-sm)" />{/snippet}
+              {#snippet trailing()}
+                {#if on}
+                  <span class="now" class:paused={!playing}><AudioLines size={13} strokeWidth={2.25} aria-hidden="true" /></span>
+                  <span class="gk-visually-hidden">{playing ? ', playing' : ', paused'}</span>
+                {/if}
+              {/snippet}
+            </SidebarItem>
+          </span>
         {/each}
       {/if}
     {:else}
@@ -94,30 +92,17 @@
 
 <style>
   .side { display: contents; }
-  /* On the frame: roomier rows than GoobKit's default (36 px, larger type), and a little more air around groups. */
-  .side :global(.gk-sidebar-item) { height: 36px; gap: var(--space-5); padding: 0 var(--space-4); font-size: var(--text-lg); border-radius: var(--radius-lg); }
-  .side :global(nav) { padding-top: var(--space-3); gap: var(--space-1); }
-  .side :global(.gk-sidebar-heading) { margin: var(--space-6) var(--space-4) var(--space-3); font-size: var(--text-sm); }
-  .item { display: block; flex: none; }
-  .playlist {
-    display: flex; align-items: center; gap: var(--space-5); width: 100%; min-height: 46px; flex: none;
-    padding: var(--space-2) var(--space-4) var(--space-2) var(--space-3); border: none; border-radius: var(--radius-lg);
-    background: transparent; text-align: left; font-size: var(--text-lg); color: var(--text);
-  }
-  .playlist:hover { background: var(--hover); }
-  .playlist.selected { background: color-mix(in srgb, var(--text) 10%, transparent); }
-  .text { flex: 1; min-width: 0; display: flex; flex-direction: column; line-height: var(--leading-tight); }
-  .name, .count { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-  .count { font-size: var(--text-sm); color: var(--text-2); margin-top: 2px; }
-  .now { flex: none; display: grid; color: var(--accent-text); }
+  .item { display: block; flex: none; position: relative; }
+  .now { display: grid; color: var(--accent-text); }
   .now.paused { color: var(--text-2); }
 
   /* Narrow windows: icons and covers only (the names stay for screen readers). */
   .compact :global(.gk-sidebar-heading) { height: 0; margin: var(--space-3) var(--space-4); overflow: hidden; border-top: 0.5px solid var(--separator); }
   .compact :global(.gk-sidebar-item) { justify-content: center; padding: 0; }
-  .compact :global(.gk-sidebar-item .label), .compact .text {
+  .compact :global(.gk-sidebar-item.two) { padding: var(--space-1) 0; }
+  .compact :global(.gk-sidebar-item .label), .compact :global(.gk-sidebar-item .text) {
     position: absolute; width: 1px; height: 1px; overflow: hidden; clip: rect(0 0 0 0); white-space: nowrap;
   }
-  .compact .playlist { justify-content: center; padding: var(--space-1) 0; position: relative; }
-  .compact .now { position: absolute; right: 2px; bottom: 2px; background: var(--surface); border-radius: var(--radius-full); padding: 1px; }
+  .compact :global(.gk-sidebar-item .trail) { position: absolute; right: 2px; bottom: 2px; }
+  .compact .now { background: var(--frame); border-radius: var(--radius-full); padding: 1px; }
 </style>

@@ -94,6 +94,7 @@
         max={1}
         step={0.01}
         label="Volume"
+        thumb="always"
         valueText="{Math.round(settings.volume * 100)}%"
         oninput={(v) => volume(v, false)}
         onchange={(v) => volume(v, true)}
@@ -131,9 +132,8 @@
   .problem :global(svg) { flex: none; margin-top: 1px; color: var(--danger-text); }
   .end { display: flex; align-items: center; justify-content: flex-end; gap: var(--space-3); min-width: 0; }
   .vol-slider { flex: 0 1 110px; min-width: 56px; margin: 0 var(--space-3) 0 var(--space-1); }
-  .vol-slider :global(.gk-slider .thumb) { opacity: 1; transform: none; }
   /* Narrow windows: Like goes and the volume slider shortens, so the song's name has room. */
-  @container frame (max-width: 980px) {
+  @container gk-window (max-width: 980px) {
     .bar { grid-template-columns: minmax(0, 1fr) minmax(176px, 240px) auto; gap: var(--space-4); padding: var(--space-2) var(--space-4) var(--space-3); }
     .middle :global(.buttons) { gap: var(--space-1); }
     .middle :global(.seek) { grid-template-columns: 30px 1fr 30px; gap: var(--space-3); }

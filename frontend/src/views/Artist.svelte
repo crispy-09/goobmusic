@@ -72,8 +72,8 @@
   {:else}
     <PageHeader cover={artist?.coverArt} round kind="Artist" title={artist?.name || route.title || 'Unknown artist'} meta={plural(albums.length, 'album')}>
       {#snippet actions()}
-        <Button variant="primary" icon={playing ? Pause : Play} disabled={!albums.length} onclick={() => play(false)}>{playing ? 'Pause' : 'Play'}</Button>
-        <IconButton icon={Shuffle} label="Shuffle" disabled={!albums.length} onclick={() => play(true)} />
+        <Button variant="primary" size="lg" pill iconFilled icon={playing ? Pause : Play} disabled={!albums.length} onclick={() => play(false)}>{playing ? 'Pause' : 'Play'}</Button>
+        <IconButton variant="outlined" icon={Shuffle} label="Shuffle" disabled={!albums.length} onclick={() => play(true)} />
       {/snippet}
     </PageHeader>
 

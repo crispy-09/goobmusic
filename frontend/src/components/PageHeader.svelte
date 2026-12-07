@@ -3,7 +3,8 @@
   artist; `collage`, up to four cover ids, makes a 2×2 collage when there is no cover; `icon` makes a plain tile with
   that glyph, as Liked's heart), a small type label (`kind`: Album, Single, Playlist…), the big title, one meta line
   (`sub`, a snippet such as the artist as a link, then the `meta` parts joined with " • ") and the actions row
-  (`actions`): Play as a filled accent pill, then outlined square icon buttons with tooltips, and whatever else the
+  (`actions`): Play as GoobKit's accent pill (`Button size="lg" pill iconFilled`), then outlined square icon buttons
+  (`IconButton variant="outlined"`) with tooltips, and whatever else the
   page puts there (the download control and "Keep downloaded", a filter).
   With the "artworkColors" setting, the cover's colour is washed into the top of the header, always mixed with the
   card's colour (never used as-is behind text), so text keeps the theme's contrast with any cover and any accent.
@@ -99,18 +100,9 @@
   }
   .sub :global(button:hover) { text-decoration: underline; }
 
-  /* The actions: Play as a filled pill with its icon and label, then outlined square icon buttons. */
+  /* The actions: Play as GoobKit's accent pill (Button size="lg" pill iconFilled), then its outlined square
+     IconButtons, passed in by each page. */
   .actions { display: flex; align-items: center; gap: var(--space-4); margin-top: var(--space-5); flex-wrap: wrap; row-gap: var(--space-4); }
-  .actions :global(.gk-button.primary) {
-    height: 40px; padding: 0 var(--space-7) 0 var(--space-6); border-radius: var(--radius-full); font-size: var(--text-lg); gap: var(--space-4);
-  }
-  .actions :global(.gk-button.primary svg) { fill: currentColor; }
-  .actions :global(.gk-icon-button.plain) {
-    width: 40px; height: 40px; border-radius: var(--radius-lg); color: var(--text);
-    box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--text) 16%, transparent);
-  }
-  .actions :global(.gk-icon-button.plain.on) { color: var(--accent-text); }
-  .actions :global(.gk-icon-button.plain:focus-visible) { box-shadow: var(--focus-ring); }
 
   /* Narrow windows: a smaller cover; very narrow, the cover above the text. */
   @container (max-width: 720px) {

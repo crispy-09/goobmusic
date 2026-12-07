@@ -1,13 +1,11 @@
 <!--
   A titled section of a page (Home's shelves, an artist's albums, search results): the bold title, its own buttons
   (`actions`), "Show all" when there is more (`onshowall`), and on the right, for a shelf that scrolls sideways
-  (`scroller`, the element that scrolls) or pages (`onpage(dir)` with `canBack`/`canForward`), a paired ‹ › group
-  that moves it by a screenful.
+  (`scroller`, the element that scrolls) or pages (`onpage(dir)` with `canBack`/`canForward`), GoobKit's ArrowPair
+  (‹ › as one outlined pair) that moves it by a screenful.
 -->
 <script>
-  import { IconButton } from '@goobkit/ui'
-  import ChevronLeft from '@lucide/svelte/icons/chevron-left'
-  import ChevronRight from '@lucide/svelte/icons/chevron-right'
+  import { ArrowPair } from '@goobkit/ui'
 
   let {
     title, onshowall = undefined, showAllLabel = 'Show all', scroller = null, actions = undefined, head = undefined,
@@ -43,15 +41,9 @@
       {@render actions?.()}
       {#if onshowall}<button type="button" class="all" onclick={onshowall}>{showAllLabel}</button>{/if}
       {#if onpage && (canBack || canForward)}
-        <span class="pair">
-          <IconButton icon={ChevronLeft} label="Back" size="sm" disabled={!canBack} onclick={() => onpage(-1)} />
-          <IconButton icon={ChevronRight} label="More" size="sm" disabled={!canForward} onclick={() => onpage(1)} />
-        </span>
+        <ArrowPair backLabel="Back" forwardLabel="More" {canBack} {canForward} onback={() => onpage(-1)} onforward={() => onpage(1)} />
       {:else if scroller && (canLeft || canRight)}
-        <span class="pair">
-          <IconButton icon={ChevronLeft} label="Scroll back" size="sm" disabled={!canLeft} onclick={() => page(-1)} />
-          <IconButton icon={ChevronRight} label="Scroll forward" size="sm" disabled={!canRight} onclick={() => page(1)} />
-        </span>
+        <ArrowPair backLabel="Scroll back" forwardLabel="Scroll forward" canBack={canLeft} canForward={canRight} onback={() => page(-1)} onforward={() => page(1)} />
       {/if}
     </div>
   </div>
@@ -66,13 +58,6 @@
     overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
   }
   .tools { display: flex; align-items: center; gap: var(--space-3); flex: none; }
-  /* ‹ › as one group: two outlined squares side by side. */
-  .pair { display: inline-flex; gap: var(--space-3); }
-  .pair :global(.gk-icon-button) {
-    width: 32px; height: 32px; border-radius: var(--radius-md); color: var(--text);
-    box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--text) 16%, transparent);
-  }
-  .pair :global(.gk-icon-button:focus-visible) { box-shadow: var(--focus-ring); }
   .all {
     border: none; background: none; padding: var(--space-2) var(--space-3); border-radius: var(--radius-sm);
     font-size: var(--text-md); font-weight: var(--weight-medium); color: var(--text-2);

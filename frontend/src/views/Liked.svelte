@@ -66,8 +66,8 @@
 <div class="view gk-scroll" use:keepScroll={route}>
   <PageHeader icon={Heart} kind="Collection" title="Liked songs" meta={songs.length ? [plural(songs.length, 'song'), total ? longDuration(total) : ''] : []}>
     {#snippet actions()}
-      <Button variant="primary" icon={Play} disabled={!songs.length} onclick={() => playAll(songs, false, null)}>Play</Button>
-      <IconButton icon={Shuffle} label="Shuffle" disabled={!songs.length} onclick={() => playAll(songs, true, null)} />
+      <Button variant="primary" size="lg" pill iconFilled icon={Play} disabled={!songs.length} onclick={() => playAll(songs, false, null)}>Play</Button>
+      <IconButton variant="outlined" icon={Shuffle} label="Shuffle" disabled={!songs.length} onclick={() => playAll(songs, true, null)} />
       {#if !showDownloaded}<DownloadControl kind="liked" disabled={!songs.length} />{/if}
       <span class="filter"><DownloadedFilter /></span>
     {/snippet}

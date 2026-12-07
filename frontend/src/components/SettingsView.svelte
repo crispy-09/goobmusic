@@ -76,10 +76,12 @@
 </section>
 
 <style>
-  .settings { position: absolute; inset: 0; z-index: 10; display: flex; background: var(--surface); container: settings / inline-size; }
+  /* Over the page, in the card: the card's own colour, the panes listed left of a hairline. The panes are GoobKit
+     SettingsPanes, which inside the card draw no background and put their groups on --card-group. */
+  .settings { position: absolute; inset: 0; z-index: 10; display: flex; background: var(--bg); container: settings / inline-size; }
   .list {
     width: 200px; flex: none; display: flex; flex-direction: column; gap: 1px; padding: var(--space-6) var(--space-4);
-    border-right: 0.5px solid var(--separator); background: var(--surface);
+    border-right: 0.5px solid var(--separator);
   }
   .item { display: block; flex: none; }
   .grow { flex: 1; min-height: var(--space-6); }

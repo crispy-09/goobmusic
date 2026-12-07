@@ -74,8 +74,8 @@
 <div class="view gk-scroll" use:keepScroll={route}>
   <PageHeader icon={Music2} kind="Library" title="Songs" meta={songs?.length ? [done ? plural(songs.length, 'song') : `${songs.length.toLocaleString()}+ songs`] : []}>
     {#snippet actions()}
-      <Button variant="primary" icon={Play} disabled={!songs?.length} onclick={() => playAll(songs.slice(0, 500), false, null)}>Play</Button>
-      <IconButton icon={Shuffle} label="Shuffle the library" disabled={!songs?.length} onclick={shuffle} />
+      <Button variant="primary" size="lg" pill iconFilled icon={Play} disabled={!songs?.length} onclick={() => playAll(songs.slice(0, 500), false, null)}>Play</Button>
+      <IconButton variant="outlined" icon={Shuffle} label="Shuffle the library" disabled={!songs?.length} onclick={shuffle} />
       <span class="filter"><DownloadedFilter /></span>
     {/snippet}
   </PageHeader>

@@ -16,14 +16,12 @@
 -->
 <script>
   import { tick } from 'svelte'
-  import { IconButton, Menu, formatTime, toast, tooltip } from '@goobkit/ui'
+  import { IconButton, ListHeader, Menu, formatTime, toast } from '@goobkit/ui'
   import Ellipsis from '@lucide/svelte/icons/ellipsis'
   import AudioLines from '@lucide/svelte/icons/audio-lines'
   import Play from '@lucide/svelte/icons/play'
   import Pause from '@lucide/svelte/icons/pause'
   import Clock from '@lucide/svelte/icons/clock-3'
-  import ChevronUp from '@lucide/svelte/icons/chevron-up'
-  import ChevronDown from '@lucide/svelte/icons/chevron-down'
   import VirtualList from './VirtualList.svelte'
   import Cover from './Cover.svelte'
   import LikeButton from './LikeButton.svelte'
@@ -58,12 +56,16 @@
     })
   })
   const list = $derived(sort.key ? order.map((i) => songs[i]) : songs)
-  function sortBy(key) {
-    if (!sortable) return
-    if (!key || (sort.key === key && sort.dir < 0)) sort = { key: '', dir: 1 }
-    else sort = { key, dir: sort.key === key ? -1 : 1 }
-  }
-  const sortLabel = (key, text) => (sort.key === key ? `${text}, sorted ${sort.dir > 0 ? 'ascending' : 'descending'}` : `Sort by ${text}`)
+  // The column names (GoobKit's ListHeader, sticky, sharing --cols with the rows): #, Title, Album, a clock for the
+  // length, then the status and ⋯ columns.
+  const columns = $derived([
+    { key: '', label: '#', align: 'center', tooltip: "The list's own order" },
+    { key: 'title', label: 'Title' },
+    ...(showAlbum ? [{ key: 'album', label: 'Album', class: 'albumcol' }] : []),
+    { key: 'time', label: 'Length', icon: Clock, align: 'end' },
+    {},
+    {},
+  ])
 
   let vlist = $state()
   let box = $state()
@@ -134,35 +136,9 @@
   const link = (e, route) => { e.stopPropagation(); navigate(route) }
 </script>
 
-{#snippet sortHead(key, text)}
-  {#if sortable}
-    <button type="button" class="sort" class:on={sort.key === key} aria-label={sortLabel(key, text)} onclick={() => sortBy(key)}>
-      <span>{text}</span>
-      {#if sort.key === key}{#if sort.dir > 0}<ChevronUp size={13} strokeWidth={2.25} aria-hidden="true" />{:else}<ChevronDown size={13} strokeWidth={2.25} aria-hidden="true" />{/if}{/if}
-    </button>
-  {:else}<span>{text}</span>{/if}
-{/snippet}
 
 <div class="table" class:covers class:album={showAlbum} class:nostatus={!status && !downloadsOn()}>
-  {#if header}
-    <div class="head" role="presentation">
-      <span class="lead">
-        {#if sortable}<button type="button" class="sort num-head" class:on={!sort.key} aria-label="The list's own order" use:tooltip={"The list's own order"} onclick={() => sortBy('')}>#</button>{:else}#{/if}
-      </span>
-      <span class="cell">{@render sortHead('title', 'Title')}</span>
-      {#if showAlbum}<span class="cell albumcol">{@render sortHead('album', 'Album')}</span>{/if}
-      <span class="cell timecol">
-        {#if sortable}
-          <button type="button" class="sort" class:on={sort.key === 'time'} aria-label={sortLabel('time', 'Length')} use:tooltip={'Length'} onclick={() => sortBy('time')}>
-            {#if sort.key === 'time'}{#if sort.dir > 0}<ChevronUp size={13} strokeWidth={2.25} aria-hidden="true" />{:else}<ChevronDown size={13} strokeWidth={2.25} aria-hidden="true" />{/if}{/if}
-            <Clock size={15} strokeWidth={2} aria-hidden="true" />
-          </button>
-        {:else}<span class="clock" use:tooltip={'Length'}><Clock size={15} strokeWidth={2} aria-label="Length" /></span>{/if}
-      </span>
-      <span></span>
-      <span></span>
-    </div>
-  {/if}
+  {#if header}<ListHeader {columns} bind:sort {sortable} />{/if}
   <div
     class="songs"
     role="listbox"
@@ -250,6 +226,7 @@
   .table {
     --cols: 40px minmax(0, 1fr) 56px 18px 28px;
     --pad: calc(var(--content-pad, var(--space-7)) - var(--space-3));
+    --gk-list-pad: var(--pad);
     container-type: inline-size;
   }
   .table.album { --cols: 40px minmax(0, 1.5fr) minmax(0, 1fr) 56px 18px 28px; }
@@ -259,27 +236,10 @@
   @container (max-width: 560px) {
     .table.album { --cols: 40px minmax(0, 1fr) 56px 18px 28px; }
     .table.album.nostatus { --cols: 40px minmax(0, 1fr) 56px 0 28px; }
-    .albumcol { display: none; }
+    .table :global(.albumcol) { display: none; }
   }
 
-  .head, .row { display: grid; grid-template-columns: var(--cols); align-items: center; gap: var(--space-5); padding: 0 var(--pad); }
-  .head {
-    position: sticky; top: 0; z-index: 2; height: 40px; background: var(--bg);
-    box-shadow: inset 0 -1px 0 var(--separator), inset 0 1px 0 var(--separator);
-    font-size: var(--text-md); color: var(--text-2);
-  }
-  .head .lead { display: grid; place-items: center; }
-  .cell { min-width: 0; display: flex; }
-  .timecol { justify-content: flex-end; }
-  .clock { display: grid; }
-  .sort {
-    display: inline-flex; align-items: center; gap: var(--space-2); max-width: 100%; border: none; background: none;
-    padding: var(--space-1) var(--space-3); margin: 0 calc(-1 * var(--space-3)); border-radius: var(--radius-sm);
-    font: inherit; color: inherit; white-space: nowrap;
-  }
-  .sort:hover { background: var(--hover); color: var(--text); }
-  .sort.on { color: var(--text); }
-  .num-head { margin: 0; padding: var(--space-1) var(--space-3); }
+  .row { display: grid; grid-template-columns: var(--cols); align-items: center; gap: var(--space-5); padding: 0 var(--pad); }
 
   .songs { outline: none; }
   .songs:focus-visible { box-shadow: inset 0 0 0 2px var(--accent); }

@@ -61,10 +61,11 @@
 
 {#if downloadsOn()}
   {#if !k}
-    <IconButton icon={ArrowDownToLine} label="Download the {what}" disabled={disabled || busy || offlineNow()} onclick={add} />
+    <IconButton variant="outlined" icon={ArrowDownToLine} label="Download the {what}" disabled={disabled || busy || offlineNow()} onclick={add} />
     {@render next?.()}
   {:else}
     <IconButton
+      variant="outlined"
       icon={CircleArrowDown}
       label="Download options"
       pressed={true}

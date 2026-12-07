@@ -93,11 +93,11 @@
         {/if}
       {/snippet}
       {#snippet actions()}
-        <Button variant="primary" icon={playing ? Pause : Play} disabled={!songs.length} onclick={playButton}>{playing ? 'Pause' : 'Play'}</Button>
-        <IconButton icon={Shuffle} label="Shuffle" disabled={!songs.length} onclick={() => playAll(songs, true, { view: kind, id })} />
+        <Button variant="primary" size="lg" pill iconFilled icon={playing ? Pause : Play} disabled={!songs.length} onclick={playButton}>{playing ? 'Pause' : 'Play'}</Button>
+        <IconButton variant="outlined" icon={Shuffle} label="Shuffle" disabled={!songs.length} onclick={() => playAll(songs, true, { view: kind, id })} />
         <DownloadControl {kind} {id} disabled={!songs.length}>
           {#snippet next()}
-            <IconButton icon={Ellipsis} label="More" aria-haspopup="menu" disabled={!songs.length} onclick={(e) => (menu = { open: true, anchor: e.currentTarget.getBoundingClientRect() })} />
+            <IconButton variant="outlined" icon={Ellipsis} label="More" aria-haspopup="menu" disabled={!songs.length} onclick={(e) => (menu = { open: true, anchor: e.currentTarget.getBoundingClientRect() })} />
           {/snippet}
         </DownloadControl>
       {/snippet}

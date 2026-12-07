@@ -108,11 +108,11 @@
 
 <style>
   .top { display: flex; align-items: center; gap: var(--space-4); width: 100%; min-width: 0; }
-  /* Back and Forward sit over the sidebar, after the traffic lights (FrameWindow's --lights), so the search field
-     starts where the card does. With icons only in the sidebar they simply come first. */
+  /* Back and Forward sit over the sidebar, after the traffic lights (AppWindow's toolbar starts --gk-lights in), so
+     the search field starts where the card does. With icons only in the sidebar they simply come first. */
   .history {
-    display: flex; gap: var(--space-2); flex: none; box-sizing: border-box;
-    width: calc(var(--sidebar-width) - var(--space-4)); padding-left: var(--lights);
+    display: flex; gap: var(--space-2); flex: none;
+    width: calc(var(--sidebar-width) - var(--gk-lights) - var(--space-4));
   }
   .compact .history { width: auto; }
   .search { flex: 0 1 340px; min-width: 120px; }

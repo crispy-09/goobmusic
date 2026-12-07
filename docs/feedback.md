@@ -39,24 +39,18 @@ Things found while building GoobMusic that belong to other repos. Each says what
 
 ## GoobKit components the window redesign had to build (candidates for the kit)
 
+Now in GoobKit and used from there: the framed window (AppWindow's default, with `--frame`/`--card`/`--card-border`/`--card-group` tokens and `toolbar`, `panel` and `bottom` slots), `Slider thumb="always"`, the pill `Button` (`size="lg" pill iconFilled`) and outlined `IconButton` (`variant="outlined"`), `ArrowPair`, `Sidebar size="lg"` with `SidebarItem`'s `subtitle`/`leading`/`trailing`, the sticky sortable `ListHeader`, and `SidePanel` (header text action, close, docked or floating). The WebKit Tab quirk is in GoobKit's README. Still here:
+
 - **VirtualList** (`components/VirtualList.svelte`): fixed-height rows, scrolls with its parent, `scrollToIndex`, load-more at the end; plus the roving keyboard focus that the song list, artist list and queue each reimplement.
 - **Shelf** (`components/ShelfSection.svelte` and the sideways rows in `AlbumGrid`): a title, "Show all", scroll arrows.
 - **PageHeader**: large cover (or a 2×2 collage, or an icon tile), type label, title, meta line, actions row, an optional tint from the artwork (a helper for the `color-mix` recipe would help).
 - **Media tile** (`AlbumTile`): cover with a hover play button, a playing badge and a ⋯ menu. **Skeleton** shapes.
-- **Top bar** (`TopBar`): back/forward, search field, trailing actions; `AppWindow` needs a way to inset it beside the traffic lights when the sidebar is narrow.
-- **Right panel** (`RightPanel`): a header with a text action (Clear) and close, docked on the frame or floating over the content in narrow windows.
+- **Top bar** (`TopBar`): back/forward, search field, trailing actions. The traffic-light inset is now in the kit (AppWindow's `toolbar` slot leaves `--gk-lights`); the contents stay here.
 - **`SidebarItem` compact (icon-only) mode** with a tooltip, for narrow windows.
 - **`Menu` submenus**, or a picker-dialog pattern such as `AddToPlaylist`.
 - **A sortable settings list** (switch per row, drag, Alt+Up/Down, Space toggles), as in Home's settings.
 - **`tooltip`** gives a zero-size box on a `display: contents` wrapper; it could warn or fall back to the first child.
 - **`Transport`** still lacks the horizontal bar layout listed above; GoobMusic keeps its own transport bar.
-- **A framed window** (`components/FrameWindow.svelte`, tokens in `frame.css`): AppWindow's grid with one `--frame` background for top bar, sidebar and a full-width bottom bar, the page in a rounded `--card` with a `--card-border` outline. GoobKit has no frame/card tokens; `--frame: --surface`, `--card: --bg` (light) / `--raised` (dark) and the border mix would belong in `tokens.css`, and AppWindow could take a `framed` variant with a `bottom` slot. The traffic-light inset (`--lights`) is the same thing the Top bar item above asks for.
-- **Slider with an always-visible thumb**: the seek and volume sliders show the thumb only on hover in the kit; GoobMusic forces it with a `:global(.gk-slider .thumb)` override (`SeekBar`, `TransportBar`). A `thumb="always"` prop would avoid reaching into the kit's markup.
-- **Button and IconButton variants**: a pill primary Button (full radius, larger) and an outlined square IconButton (40 px, 1 px inset outline), done in `PageHeader` with `:global` overrides.
-- **Paired arrow group** (‹ › as one outlined pair, with disabled ends) for shelves and paged sections (`ShelfSection`).
-- **Sidebar row size**: GoobMusic's rows are 36 px with larger text and a two-line playlist row (cover, name, song count); the kit's `SidebarItem` has no size or subtitle option.
-- **A sticky, sortable table header** for virtualised lists (`SongList`): the header sits outside the listbox and shares a `--cols` grid with the rows.
-- **WebKit on macOS skips buttons with Tab** unless the system's keyboard navigation is on; keyboard-only paths need lists or fields to land on. Worth a line in GoobKit's README.
 
 ## Suite theme adoption
 

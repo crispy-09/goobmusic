@@ -1,6 +1,5 @@
 import '@goobkit/ui/tokens.css'
 import '@goobkit/ui/base.css'
-import './frame.css'
 import { mount } from 'svelte'
 import { Events, System } from '@wailsio/runtime'
 import { followSuiteTheme } from '@goobkit/ui'
