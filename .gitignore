@@ -14,5 +14,8 @@ build/darwin/goob.entitlements
 # a plain "go build" at the top writes this
 /goobmusic
 
+# Written by scripts/install.sh: the options of the last install, for scripts/update.sh
+.install-options
+
 # The owner's working notes for coding assistants: local only.
 CLAUDE.md
