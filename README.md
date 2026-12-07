@@ -1,28 +1,73 @@
 # GoobMusic
 
-## In short
+GoobMusic is a desktop music player for your own Subsonic or Navidrome (OpenSubsonic) server: browse the library, play with gapless playback through libmpv, synced lyrics, downloads for offline listening and scrobbling to ListenBrainz and Last.fm. It is a Go program with a Svelte window drawn by [Wails v3](https://v3.wails.io), and part of a small personal suite of apps (GoobKit, GoobBar, GoobLink, GoobMessages), to which it can report what is playing. It is one person's project, not a finished product.
 
-GoobMusic is a desktop music player for your own Subsonic or Navidrome (OpenSubsonic) server: browse the library, play with gapless playback through libmpv, synced lyrics, and downloads for offline listening. It is a Go program with a Svelte window drawn by [Wails v3](https://v3.wails.io), and part of a small personal suite of apps (GoobKit, GoobBar, GoobLink, GoobMessages), to which it can report what is playing. It is one person's project, not a finished product.
+**Security notes.** The login is kept in the system keychain as a salted token, never the password, and URLs carrying it are never logged or shown; the window gets covers through the app's own `/cover/<id>` route, served only as raster images. The window can change only a fixed list of settings, each checked in Go. The scrobbling logins (ListenBrainz token, Last.fm API secret and session key) go from the window to Go once, through their own Connect calls, and are kept in the keychain; the window only ever gets back the account's name. **On Linux, any program running as the same user can control playback and read what is playing**, through the media source (its socket in `$XDG_RUNTIME_DIR/goob`) and MPRIS: there is no code signature to check there, and the same holds for the media source on Windows. On macOS the media source also checks the other program's code signature. Reporting a problem: `SECURITY.md`.
+
+## Status
 
 **Where it was tested:** macOS on Apple silicon (built, signed and run, mostly against the bundled mock server); Linux (Arch, Hyprland) built and run against the mock server, where the whole test suite passes. **Windows has never been run**: the code compiles there, nothing more. Details under *What was checked* and *Not done or not tested*.
 
-**Build and run from a fresh clone.** You need Go 1.26+, Node/npm, the Wails CLI v3.1.0, **libmpv** (macOS: `brew install mpv`; Debian/Ubuntu: `libmpv-dev`; Arch: `mpv`) and **GoobKit checked out as a sibling folder** (`../GoobKit`, which provides the UI package and the Go media-source library):
+## Install
+
+There are **no binary releases and no automatic or in-app updater**: builds aren't notarised, and a build that bundles Homebrew's libmpv is GPL code (see *Licence*). You install and update from source with the scripts in `scripts/`, which build a production copy on your machine.
+
+GoobMusic needs **GoobKit next to it, in a folder named exactly `GoobKit`** (the case matters on Linux):
+
+```
+git clone https://github.com/crispy-09/goobkit.git GoobKit
+git clone https://github.com/crispy-09/goobmusic.git GoobMusic
+cd GoobMusic
+scripts/install.sh            # --help for the options
+```
+
+If `../GoobKit` is missing, `install.sh` offers to clone it (`--yes` doesn't ask). It first checks what the build needs and says exactly what is missing and how to get it: Go 1.26+, Node.js 20.19+ or 22.12+ with npm, the Wails CLI v3.1.0 (`go install github.com/wailsapp/wails/v3/cmd/wails3@v3.1.0`; on Linux with `-tags gtk3`) and libmpv; on macOS the Xcode command line tools and Homebrew's `mpv`; on Linux a C compiler, pkg-config and the GTK 3, WebKitGTK 4.1 and libmpv development packages (Debian/Ubuntu: `build-essential pkg-config libgtk-3-dev libwebkit2gtk-4.1-dev libmpv-dev`; Arch: `gcc pkgconf gtk3 webkit2gtk-4.1 mpv`; Fedora: `gcc pkgconf-pkg-config gtk3-devel webkit2gtk4.1-devel mpv-libs-devel`, the last from RPM Fusion). Nothing is installed with sudo.
+
+- **macOS**: `wails3 package`, then the app goes to `~/Applications/GoobMusic.app` (`--system`: `/Applications`; `--prefix <folder>`: that folder). libmpv and the Homebrew libraries it needs are copied into the app, so it keeps working if Homebrew's `mpv` changes. The app is **signed ad hoc** unless `GOOBMUSIC_SIGN_ID` names a code-signing identity of yours, in which case `scripts/sign-macos.sh` signs it (see *Build and run*). An ad hoc build **can't be a media source**: GoobBar and GoobLink don't see or control it, because the media source's trust check needs a Team ID in the signature. Its identity also changes with every build, so after each rebuild or update macOS may ask whether GoobMusic may use its saved logins in the keychain (choose Always Allow), and it keeps the suite theme in `~/Library/Application Support/Goob/config/` rather than the App Group folder that team-signed Goob apps share. Built on your Mac, it opens there without a Gatekeeper prompt; don't copy it to another Mac.
+- **Linux** (untested: the script's Linux path has not been run): `wails3 build EXTRA_TAGS=gtk3`, then the program goes to `~/.local/opt/goob/goobmusic`, a launcher to `~/.local/share/applications/goobmusic.desktop` and the icon to `~/.local/share/icons/hicolor/512x512/apps/goobmusic.png` (`--prefix <dir>` instead of `~/.local`). It builds against WebKitGTK 4.1 with GTK 3; a GTK 4 / WebKitGTK 6.0 build needs no tag but isn't what the script does.
+- **Windows** (untested; nobody has run GoobMusic on Windows): no script. By hand: install Go, Node.js, a MinGW-w64 C compiler (for example from MSYS2) and the Wails CLI as above; get libmpv's development files (an `mpv-dev` archive for x86_64 holding `libmpv-2.dll`, `libmpv.dll.a` and `include/`); put GoobKit and GoobMusic side by side; run `npm ci` in `GoobKit` and in `GoobMusic\frontend`; then in `GoobMusic` set `CGO_ENABLED=1`, `CGO_CFLAGS=-I<mpv-dev>\include` and `CGO_LDFLAGS=-L<mpv-dev>`, run `wails3 build`, and put `libmpv-2.dll` next to `bin\goobmusic.exe`. The window needs the WebView2 runtime (part of current Windows). The login goes to the Windows Credential Manager. Media keys and the system's media controls aren't built for Windows.
+
+`install.sh` refuses to replace a copy that is running (quit it first; it never stops it for you) and remembers its options in `.install-options` for updates.
+
+## Update
+
+```
+scripts/update.sh
+```
+
+It runs `git pull --ff-only` here and in `../GoobKit` (refusing, with the reason, when either has local changes or has diverged from its remote), then `install.sh` again with the options of the last install. Quit GoobMusic first, and open it again afterwards. If the last install was signed with `GOOBMUSIC_SIGN_ID`, set it again for the update.
+
+## Uninstall
+
+```
+scripts/install.sh --uninstall          # with the same --prefix / --system, or the remembered ones
+```
+
+It removes only what it installed (the app; on Linux the program, launcher and icon) and lists what it keeps: settings, the kept queue and unsent plays (`~/Library/Application Support/GoobMusic/`, or `~/.config/GoobMusic/` on Linux), downloads (`~/.goobmusic/` unless you chose another folder), the logins in the keychain (items named `dev.goob.music`) and the suite theme shared with the other Goob apps. Delete those by hand if you want them gone. Turn off *Open at login* (Settings > General) before uninstalling, or remove the login item afterwards.
+
+## Building for development
+
+You need the same tools as for *Install*, and GoobKit as a sibling folder (`../GoobKit`, which provides the UI package and the Go media-source library):
 
 ```
 # GoobKit and GoobMusic side by side in one folder
-(cd GoobKit && npm install)
+(cd GoobKit && npm ci)
 cd GoobMusic
 go install github.com/wailsapp/wails/v3/cmd/wails3@v3.1.0    # on Linux with GTK 3: go install -tags gtk3 ...
-(cd frontend && npm install)
+(cd frontend && npm ci)
 go test -tags goobdev ./...                                    # Linux with GTK 3: -tags "goobdev gtk3"
 wails3 build                                                   # Linux with GTK 3: wails3 build EXTRA_TAGS=gtk3
 go run ./tools/mockserver -addr 127.0.0.1:4533 -data /tmp/goobmusic-mock &
 GOOBMUSIC_AO=null GOOBMUSIC_KEYCHAIN=memory bin/goobmusic      # sign in to http://127.0.0.1:4533 as test / test-password
 ```
 
-`GOOBMUSIC_AO=null` plays silently; leave it out to hear music. The signed macOS build and the other options are under *Build and run*.
+`GOOBMUSIC_AO=null` plays silently; leave it out to hear music. Test against the mock server, never a real account. The signed macOS build, running a development copy beside an installed one and the other options are under *Build and run*; the rules for contributors are in `CONTRIBUTING.md` and `AGENTS.md`.
 
-**Security notes.** The login is kept in the system keychain as a salted token, never the password, and URLs carrying it are never logged or shown; the window gets covers through the app's own `/cover/<id>` route, served only as raster images. The window can change only a fixed list of settings, each checked in Go. The scrobbling logins (ListenBrainz token, Last.fm API secret and session key) go from the window to Go once, through their own Connect calls, and are kept in the keychain; the window only ever gets back the account's name. **On Linux, any program running as the same user can control playback and read what is playing**, through the media source (its socket in `$XDG_RUNTIME_DIR/goob`) and MPRIS: there is no code signature to check there, and the same holds for the media source on Windows. On macOS the media source also checks the other program's code signature.
+## Licence
+
+GoobMusic's source is under the **MIT licence** (`LICENSE`); its dependencies and their licences are in `THIRD_PARTY.md`. GoobKit, which it builds with, is MIT too.
+
+The macOS app that `install.sh` and `sign-macos.sh` make carries Homebrew's libmpv and FFmpeg libraries, which are **GPL builds** (Homebrew's FFmpeg is configured with `--enable-gpl --enable-version3`, and x264, x265 and rubberband come along). Building and using it yourself is fine. A build given to anyone else must therefore either be released under the GPL (its complete source, GoobMusic's and GoobKit's included, available to whoever receives it, with the licence texts; giving it away free of charge is not what matters, source availability is), or bundle LGPL builds of libmpv and FFmpeg instead. This project distributes no builds. On Linux nothing is bundled: the app links the system's libmpv.
 
 ## About
 
@@ -125,7 +170,7 @@ Needs Go 1.26+, Node/npm, the Wails CLI v3.1.0 (`go install github.com/wailsapp/
 - **Signed macOS build** (needed to be a media source): `wails3 package`, then `GOOBMUSIC_SIGN_ID="<your Apple Development identity>" scripts/sign-macos.sh` (your Apple Development identity in `GOOBMUSIC_SIGN_ID`). The script copies libmpv and its ~49 Homebrew libraries into `Contents/Frameworks` (`scripts/bundle_libmpv.py`; about 66 MB), signs them and the app with the identity, hardened runtime, identifier `dev.goob.music` and the entitlement `com.apple.security.application-groups = [<TeamID>.dev.goob]`. The Team ID is read from the identity at signing time and written only to a temporary folder. Signing uses `--timestamp=none`, which makes this a development signature (fine on the machine that signed it, not for distribution). `scripts/sign-macos.sh --tool <binary> <identifier>` signs a development tool the same way (`tools/consumer` as `dev.goob.bar`, `tools/signin` as `dev.goob.music`).
 - Linux packages (nfpm: deb, rpm, Arch) depend on libmpv (`libmpv2`, `mpv-libs`, `mpv`). Builds are native only: Wails' stock Docker cross-compile images, AppImage script and Puppertino task are not in this repo (they download unpinned code); `task update:build-assets` removes the Docker and AppImage files again if Wails' generator brings them back, and the tasks have to be taken out of the Taskfiles by hand then.
 - Linux build prerequisites on Arch with the GTK 3 web view: `pacman -S go nodejs npm gcc pkgconf gtk3 webkit2gtk-4.1 mpv`, the Wails CLI installed with `go install -tags gtk3 github.com/wailsapp/wails/v3/cmd/wails3@v3.1.0` and `wails3 build EXTRA_TAGS=gtk3` (GoobKit's template README, "Building"). With GTK 4 / WebKitGTK 6.0 instead, the tag isn't needed. The tests on such a machine need the tag too: `go test -tags "goobdev gtk3" ./...`. MPRIS needs nothing extra (pure Go, `godbus`); its tests start a private `dbus-daemon` and are skipped without one. `playerctl -p goobmusic status` (or `busctl --user introspect org.mpris.MediaPlayer2.goobmusic /org/mpris/MediaPlayer2`) shows the player.
-- **Licences**: the signed macOS app carries Homebrew's libmpv and ffmpeg libraries, which are GPL builds. A build given to anyone else must therefore either be released as open source under the GPL (its complete source available to whoever receives it, with the licence texts; giving it away free of charge is not what matters, source availability is), or bundle LGPL builds of libmpv and ffmpeg instead. Nothing here is distributed today.
+- **Licences**: see *Licence* above; the bundled libmpv and FFmpeg are GPL builds.
 
 ## What was checked (macOS 27.2.1, Apple M2; the mock server unless it says the real one)
 
