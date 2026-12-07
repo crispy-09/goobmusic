@@ -66,7 +66,7 @@ if [ -f "$OPTIONS_FILE" ]; then
 		*) set -- "$@" "$line" ;;
 		esac
 	done <"$OPTIONS_FILE"
-	if grep -q "^# signed with $SIGN_VAR" "$OPTIONS_FILE" && [ -z "$(eval "printf '%s' \"\${$SIGN_VAR:-}\"")" ]; then
+	if grep -q "^# signed with $SIGN_VAR" "$OPTIONS_FILE" && [ -z "${!SIGN_VAR:-}" ]; then
 		printf 'Note: the last install was signed with %s, which isn'"'"'t set now; this one will be signed ad hoc.\n' "$SIGN_VAR"
 	fi
 fi

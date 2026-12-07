@@ -14,6 +14,9 @@ build/darwin/goob.entitlements
 # a plain "go build" at the top writes this
 /goobmusic
 
+# Written by every Linux build (Wails' .desktop generator)
+/build/linux/goobmusic.desktop
+
 # Written by scripts/install.sh: the options of the last install, for scripts/update.sh
 .install-options
 

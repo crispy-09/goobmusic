@@ -22,7 +22,7 @@ GO_MIN_MINOR=26 # Go 1.26 or newer
 REPO=$(cd "$(dirname "$0")/.." && pwd -P)
 KIT="$(dirname "$REPO")/GoobKit"
 OPTIONS_FILE="$REPO/.install-options"
-SIGN_ID=$(eval "printf '%s' \"\${$SIGN_VAR:-}\"")
+SIGN_ID=${!SIGN_VAR:-}
 
 say() { printf '%s\n' "$*"; }
 die() { printf 'install.sh: %s\n' "$*" >&2; exit 1; }
@@ -62,7 +62,7 @@ YES=0
 while [ $# -gt 0 ]; do
 	case "$1" in
 	--prefix)
-		[ $# -ge 2 ] && [ -n "$2" ] || die "--prefix needs a folder"
+		if [ $# -lt 2 ] || [ -z "$2" ]; then die "--prefix needs a folder"; fi
 		PREFIX=$2
 		shift 2
 		;;
@@ -417,7 +417,6 @@ Exec="$DEST_EXE"
 Icon=$DEST_ICON
 Terminal=false
 Categories=$DESKTOP_CATEGORIES
-StartupWMClass=$BIN_NAME
 X-Goob-Installed-By=install.sh
 EOF
 	mv -f "$DEST_DESKTOP.installing" "$DEST_DESKTOP"
