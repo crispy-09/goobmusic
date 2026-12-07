@@ -48,7 +48,7 @@ Needs Go 1.26+, Node 20.19+ or 22.12+ with npm, the Wails CLI v3.1.0, libmpv, an
 (cd frontend && npm ci)
 go test -tags goobdev ./...                      # Linux with GTK 3: -tags "goobdev gtk3"
 wails3 build                                     # bin/goobmusic; Linux: wails3 build EXTRA_TAGS=gtk3
-go run ./tools/mockserver -addr 127.0.0.1:4533 -data <scratch folder> &
+go run ./tools/mockserver -addr 127.0.0.1:4533 -data /tmp/goob-scratch &
 GOOBMUSIC_AO=null GOOBMUSIC_KEYCHAIN=memory GOOBMUSIC_INSTANCE=dev bin/goobmusic
 ```
 
