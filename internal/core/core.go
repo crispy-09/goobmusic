@@ -9,6 +9,7 @@ import (
 	"maps"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	ms "goobkit/mediasource"
@@ -28,6 +29,10 @@ type Options struct {
 	Volume      float64
 	Gapless     bool
 	Scrobble    bool
+	// Plays hears about plays by the same rule as the report to the server ("now playing" at the start, a
+	// listen after half the song or 4 minutes, songs over 30 s): ListenBrainz and Last.fm (internal/scrobble).
+	// nil: none. SetPlays changes it.
+	Plays PlayReporter
 	// Keychain stores the login; nil keeps it in memory only (tests).
 	Keychain Keychain
 	// OnChange is called (on its own goroutine, one call at a time) when something the UI shows changed:
@@ -53,6 +58,15 @@ type Options struct {
 	// no window, and the source doesn't offer `show`.
 	ShowWindow func(toggle bool)
 	Logf       func(format string, args ...any)
+}
+
+// PlayReporter is told about plays (see Options.Plays). Its methods must not call back into the core.
+type PlayReporter interface {
+	// Active: it wants plays now (some service is on and connected).
+	Active() bool
+	NowPlaying(song subsonic.Song)
+	// Listened: the song counts as listened to; it began at started.
+	Listened(song subsonic.Song, started time.Time)
 }
 
 // Keychain is where the login is kept.
@@ -109,6 +123,7 @@ type Core struct {
 	likesFileMu  sync.Mutex
 	likesFlushMu sync.Mutex // one flushLikes at a time
 	scrobble     bool
+	plays        atomic.Pointer[playsBox]
 	gapless      bool
 
 	downloadsOff bool
@@ -145,6 +160,7 @@ func New(o Options) (*Core, error) {
 		online: true, netPoke: make(chan struct{}, 1), downloadsOff: o.DownloadsOff, levelsOff: o.LevelsOff,
 		likes: map[string]bool{}, pendingLikes: map[string]bool{}, levelsKick: make(chan struct{}, 1)}
 	c.rem.file, c.rem.remember = o.QueueFile, o.RememberQueue
+	c.SetPlays(o.Plays)
 	p, err := player.New(player.Options{AudioOutput: o.AudioOutput, Volume: o.Volume, Gapless: o.Gapless}, c.playerEvent)
 	if err != nil {
 		return nil, err
@@ -387,6 +403,11 @@ func (c *Core) SetScrobble(on bool) {
 	c.scrobble = on
 	c.mu.Unlock()
 }
+
+type playsBox struct{ r PlayReporter }
+
+// SetPlays sets who else hears about plays (nil: nobody).
+func (c *Core) SetPlays(r PlayReporter) { c.plays.Store(&playsBox{r}) }
 
 // Player is the player (for measurements).
 func (c *Core) Player() *player.Player { return c.p }

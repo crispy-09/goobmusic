@@ -334,13 +334,19 @@ type listening struct {
 }
 
 // countListening adds time actually playing; reports "now playing" once and the play after half the song or
-// 4 minutes (songs over 30 s), as Last.fm counts, through the server (which passes it on).
+// 4 minutes (songs over 30 s), as Last.fm counts: to the server (which may pass it on) if its switch is on, and to
+// Options.Plays (ListenBrainz, Last.fm directly) when that is active. Both hear of the same plays, by this one rule.
 func (c *Core) countListening(dt time.Duration) {
+	var plays PlayReporter
+	if b := c.plays.Load(); b != nil && b.r != nil && b.r.Active() {
+		plays = b.r
+	}
 	s := c.p.Status()
 	c.mu.Lock()
 	it, ok := c.q.Current()
 	cl := c.client
-	if !ok || cl == nil || !c.scrobble || dt > 2*time.Second {
+	toServer := c.scrobble
+	if !ok || cl == nil || !(toServer || plays != nil) || dt > 2*time.Second {
 		c.mu.Unlock()
 		return
 	}
@@ -365,6 +371,17 @@ func (c *Core) countListening(dt time.Duration) {
 	started := c.listen.started
 	online, off := c.online, c.opts.Offline
 	c.mu.Unlock()
+	if plays != nil {
+		if sendNow {
+			go plays.NowPlaying(it.Song)
+		}
+		if submit {
+			go plays.Listened(it.Song, started)
+		}
+	}
+	if !toServer {
+		return
+	}
 	if sendNow && online {
 		go func() {
 			ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
