@@ -32,9 +32,24 @@ func devSignIn(music *core.Core, path string) {
 		err := music.SignIn(ctx, v["NV_URL"], v["NV_USER"], v["NV_PASS"])
 		cancel()
 		if err == nil {
+			if os.Getenv("GOOBMUSIC_PLAY_AT_START") == "1" {
+				playRestored(music)
+			}
 			return
 		}
 		time.Sleep(2 * time.Second)
 	}
 	println("development sign-in failed") // never the error: it could name the server
+}
+
+// playRestored plays the queue restored at sign-in (GOOBMUSIC_PLAY_AT_START=1 with GOOBMUSIC_SIGNIN_FILE), so a
+// test run can start music without a click: e.g. to check the system's Now Playing from the command line.
+func playRestored(music *core.Core) {
+	for try := 0; try < 50; try++ {
+		if music.NowPlaying().Song != nil {
+			music.Play()
+			return
+		}
+		time.Sleep(200 * time.Millisecond)
+	}
 }

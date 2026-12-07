@@ -1,6 +1,7 @@
 <!-- Settings → Shown in: whether GoobBar and GoobLink may show what's playing, the hand-over buttons for GoobLink's
      phone, and which of them are connected; on
-     Linux also whether the desktop sees the player (MPRIS: media keys, panels, playerctl). -->
+     Linux and macOS also whether the system sees the player (the "mpris" setting: MPRIS on Linux, Now Playing on
+     macOS). -->
 <script>
   import { SettingsPane, SettingsGroup, SettingsRow, Switch, Notice } from '@goobkit/ui'
   import Cast from '@lucide/svelte/icons/cast'
@@ -10,6 +11,7 @@
 
   const consumers = $derived(music.source.consumers ?? [])
   const linux = System.IsLinux()
+  const mac = System.IsMac() || /Macintosh/.test(navigator.userAgent)
 </script>
 
 <SettingsPane title="Shown in">
@@ -43,6 +45,12 @@
   {#if linux}
     <SettingsGroup title="Desktop" footer="Media keys, the desktop's panels and tools such as playerctl can show the song and play, pause or skip.">
       <SettingsRow title="Show what's playing to the desktop">
+        <Switch checked={settings.mpris} onchange={(on) => setSetting('mpris', on)} />
+      </SettingsRow>
+    </SettingsGroup>
+  {:else if mac}
+    <SettingsGroup title="System" footer="Media keys, headphones and the lock screen can also play, pause or skip.">
+      <SettingsRow title="Show what's playing in Control Center">
         <Switch checked={settings.mpris} onchange={(on) => setSetting('mpris', on)} />
       </SettingsRow>
     </SettingsGroup>

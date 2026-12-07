@@ -15,7 +15,7 @@ export const defaults = {
   shareLevels: true, // send sound levels to visualisers (GoobBar and others) while one listens
   shareNowPlaying: true, // serve as a media source for GoobBar and GoobLink
   phoneButtons: true, // hand-over buttons (top bar and tray menu) while GoobLink offers a linked phone
-  mpris: true, // Linux: the player on the session bus (MPRIS), for media keys and the desktop's panels
+  mpris: true, // the player shown to the system: MPRIS on Linux, Now Playing (Control Center, media keys) on macOS
   rememberQueue: true, // keep the queue, the song and its position across restarts
   sharedPlaylists: false, // also list playlists other users made public
   lyrics: true, // show lyrics in Now Playing

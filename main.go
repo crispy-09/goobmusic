@@ -107,6 +107,8 @@ func main() {
 	var showWindow func(toggle bool)
 	// MPRIS on Linux (mpris_linux.go; nothing elsewhere): set once the window exists
 	var mprisRef atomic.Pointer[mprisLink]
+	// the system's Now Playing on macOS (nowplaying_darwin.go; nothing elsewhere), on the same setting as MPRIS
+	var nowPlayingRef atomic.Pointer[nowPlayingLink]
 	// the tray's hand-over entries follow the music and the devices offered: set once the tray exists
 	var trayRef atomic.Pointer[Tray]
 	// Scrobbling to ListenBrainz and Last.fm directly (Settings > Playback > Scrobbling); the logins in the keychain,
@@ -150,6 +152,9 @@ func main() {
 			}
 			if m := mprisRef.Load(); m != nil {
 				m.Changed(what)
+			}
+			if n := nowPlayingRef.Load(); n != nil {
+				n.Changed(what)
 			}
 			if what == "connection" {
 				scrobbler.Poke() // the network may be back: listens waiting go now
@@ -208,6 +213,9 @@ func main() {
 			if m := mprisRef.Load(); m != nil {
 				m.Set(on)
 			}
+			if n := nowPlayingRef.Load(); n != nil {
+				n.Set(on)
+			}
 		}
 	}
 
@@ -229,6 +237,9 @@ func main() {
 		OnShutdown: func() {
 			if m := mprisRef.Load(); m != nil {
 				m.Close()
+			}
+			if n := nowPlayingRef.Load(); n != nil {
+				n.Close()
 			}
 			music.Close()
 			scrobbler.Close() // listens not yet delivered stay in their files
@@ -293,6 +304,9 @@ func main() {
 	}
 	mprisRef.Store(newMPRIS(music, settings, devName, func() { showMain(mainWindow) }, func() { app.Quit() }))
 	mprisRef.Load().Set(settings.Bool("mpris", true))
+	// "mpris" is the one switch for showing what plays to the system: MPRIS on Linux, Now Playing on macOS
+	nowPlayingRef.Store(newNowPlaying(music, dev))
+	nowPlayingRef.Load().Set(settings.Bool("mpris", true))
 
 	// Closing the window hides it while the tray icon is shown (the app keeps running there); without the icon,
 	// closing the window quits.
