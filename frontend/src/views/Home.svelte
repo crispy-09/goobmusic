@@ -166,7 +166,9 @@
 
 <style>
   .view { height: 100%; container-type: inline-size; display: flex; flex-direction: column; gap: var(--space-8); padding-bottom: var(--space-8); }
-  .view > :global(*) { flex: none; }
+  /* width: WebKitGTK sizes the playlist tiles' grid for another width than it lays it out at when the column only
+     stretches it, and the tiles then overlap the next shelf. */
+  .view > :global(*) { flex: none; width: 100%; }
   .top { display: flex; align-items: center; gap: var(--space-5); padding: var(--space-6) var(--content-pad, var(--space-7)) 0; }
   h1 { flex: 1; margin: 0; font-size: calc(var(--text-2xl) * 1.3); font-weight: var(--weight-semibold); }
   .edit { padding: 0 var(--content-pad, var(--space-7)); max-width: 640px; }
