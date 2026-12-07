@@ -1,14 +1,16 @@
 <!--
-  Every song in the library, fetched 200 at a time (Music.Songs) as the end of what is loaded comes near, and drawn
+  Every song in the library, under a header like a playlist's (a note tile, "Songs", the count; Play from the top,
+  Shuffle across the whole library, the All / Downloaded filter), fetched 200 at a time (Music.Songs) as the end of what is loaded comes near, and drawn
   a screenful at a time. Playing a song queues it and the next 500 loaded (not the whole library). Shuffle plays a
   random pick from the whole library (Music.RandomSongs).
 -->
 <script>
-  import { Button, Notice, toast } from '@goobkit/ui'
+  import { Button, IconButton, Notice, toast } from '@goobkit/ui'
+  import Play from '@lucide/svelte/icons/play'
   import { Music } from '../../bindings/goobmusic/index.js'
   import Shuffle from '@lucide/svelte/icons/shuffle'
   import Music2 from '@lucide/svelte/icons/music-2'
-  import PaneHeader from '../components/PaneHeader.svelte'
+  import PageHeader from '../components/PageHeader.svelte'
   import SongList from '../components/SongList.svelte'
   import Skeleton from '../components/Skeleton.svelte'
   import Empty from '../components/Empty.svelte'
@@ -70,12 +72,13 @@
 </script>
 
 <div class="view gk-scroll" use:keepScroll={route}>
-  <PaneHeader title="Songs" note={songs?.length ? (done ? plural(songs.length, 'song') : `${songs.length}+ songs`) : ''}>
+  <PageHeader icon={Music2} kind="Library" title="Songs" meta={songs?.length ? [done ? plural(songs.length, 'song') : `${songs.length.toLocaleString()}+ songs`] : []}>
     {#snippet actions()}
-      <DownloadedFilter />
-      <Button size="sm" icon={Shuffle} disabled={!songs?.length} onclick={shuffle}>Shuffle all</Button>
+      <Button variant="primary" icon={Play} disabled={!songs?.length} onclick={() => playAll(songs.slice(0, 500), false, null)}>Play</Button>
+      <IconButton icon={Shuffle} label="Shuffle the library" disabled={!songs?.length} onclick={shuffle} />
+      <span class="filter"><DownloadedFilter /></span>
     {/snippet}
-  </PaneHeader>
+  </PageHeader>
   <div class="body">
     {#if error}
       <Notice tone="error">{error}</Notice>
@@ -91,5 +94,7 @@
 
 <style>
   .view { height: 100%; container-type: inline-size; }
-  .body { padding: 0 calc(var(--content-pad, var(--space-7)) - var(--space-4)) var(--space-8); }
+  .body { padding: 0 0 var(--space-8); }
+  .body > :global(.sk), .body > :global(.notice) { margin: 0 var(--content-pad, var(--space-7)); }
+  .filter { margin-left: auto; display: inline-flex; }
 </style>

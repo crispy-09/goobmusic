@@ -3,7 +3,8 @@
   Downloaded (or downloading): the same button pressed, opening a menu (pause or resume, retry, remove), a short
   line saying how far it is, and the "Keep downloaded" switch: on, songs added on the server are fetched too and
   removed ones are dropped.
-  kind: album | playlist | liked. Hidden while downloads are off.
+  kind: album | playlist | liked. Hidden while downloads are off. `next`: a snippet drawn right after the button,
+  before the line and the switch (the header's ⋯), so the icon buttons stay together.
 -->
 <script>
   import { IconButton, Menu, Switch, tooltip } from '@goobkit/ui'
@@ -17,7 +18,7 @@
   import { dl, downloads, downloadsOn, keptAs, offlineNow } from '../lib/downloads.svelte.js'
   import { navigate } from '../lib/nav.svelte.js'
 
-  let { kind, id = '', disabled = false } = $props()
+  let { kind, id = '', disabled = false, next = undefined } = $props()
 
   const k = $derived(keptAs(kind, id))
   let busy = $state(false)
@@ -61,6 +62,7 @@
 {#if downloadsOn()}
   {#if !k}
     <IconButton icon={ArrowDownToLine} label="Download the {what}" disabled={disabled || busy || offlineNow()} onclick={add} />
+    {@render next?.()}
   {:else}
     <IconButton
       icon={CircleArrowDown}
@@ -69,6 +71,7 @@
       aria-haspopup="menu"
       onclick={(e) => (menu = { open: true, anchor: e.currentTarget.getBoundingClientRect() })}
     />
+    {@render next?.()}
     <span class="state">{line}</span>
     {#if kind !== 'song'}
       <span class="keep" use:tooltip={`Songs added to the ${what} on the server are downloaded too, and songs taken out of it are removed.`}>
@@ -78,6 +81,8 @@
     {/if}
     <Menu bind:open={menu.open} anchor={menu.anchor} {items} label="Download" />
   {/if}
+{:else}
+  {@render next?.()}
 {/if}
 
 <style>

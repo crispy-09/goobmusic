@@ -164,7 +164,7 @@
   .line:hover { background: var(--hover); }
   .line.now { color: var(--text); }
   .md .line { font-size: var(--text-lg); padding: var(--space-3); line-height: var(--leading-tight); }
-  .lg .line { font-size: 26px; }
+  .lg .line { font-size: 30px; line-height: 1.25; padding: var(--space-4) var(--space-4); }
   .word {
     color: transparent; -webkit-background-clip: text; background-clip: text;
     background-image: linear-gradient(90deg, var(--text) var(--p), var(--text-2) var(--p));

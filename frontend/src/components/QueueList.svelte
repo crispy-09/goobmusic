@@ -1,24 +1,47 @@
 <!--
-  The queue, in the right panel: the song playing, then Next up, then what has played (History, newest first).
-  Click a song to play it; drag Next up to reorder (or Alt+↑/↓); remove one (the × button, Delete or Backspace); clear the whole queue
-  (with Undo). Edits name the song by its queue uid, so an edit can't land on another song when the queue changed
+  The queue, in the right panel: the song playing ("Now playing · From <album, playlist or artist>" when the queue
+  was started from one), then Up next (with its count and time left), then what has played (History, newest
+  first). Click a song to play it; drag Up next to reorder (or Alt+↑/↓); remove one (the × button, Delete or
+  Backspace). The panel's header clears the whole queue (with Undo). Edits name the song by its queue uid, so an edit can't land on another song when the queue changed
   meanwhile. All rows are one list for the keyboard (↑/↓ move through the three parts in the order shown).
 -->
 <script>
   import { tick } from 'svelte'
-  import { ListRow, IconButton, listNav, formatTime, toast } from '@goobkit/ui'
-  import Trash2 from '@lucide/svelte/icons/trash-2'
+  import { ListRow, IconButton, listNav, formatTime } from '@goobkit/ui'
+  import { Music } from '../../bindings/goobmusic/index.js'
   import X from '@lucide/svelte/icons/x'
   import ListOrdered from '@lucide/svelte/icons/list-ordered'
   import CoverPlaying from './CoverPlaying.svelte'
   import Empty from './Empty.svelte'
   import { music, player, attempt } from '../lib/music.svelte.js'
+  import { cached, playlists } from '../lib/library.svelte.js'
   import { plural, longDuration } from '../lib/util.js'
 
   const items = $derived(music.queue.items ?? [])
   const index = $derived(music.queue.index)
   const playing = $derived(music.np.playback === 'playing' || music.np.playback === 'buffering')
-  const left = $derived(items.slice(Math.max(0, index)).reduce((t, it) => t + (it.song.duration || 0), 0))
+  const upNext = $derived(items.slice(index + 1).reduce((t, it) => t + (it.song.duration || 0), 0))
+
+  // The name of what the queue was started from (music.queue.origin), from what the page already has: the song's
+  // own album, or the cached playlists, album or artist. Unknown: the heading says "Now playing" alone.
+  let fromName = $state('')
+  $effect(() => {
+    const o = music.queue.origin
+    const song = music.np.song
+    fromName = ''
+    if (!o?.id) return
+    let live = true
+    const set = (n) => { if (live) fromName = n || '' }
+    if (o.view === 'album') {
+      if (song?.albumId === o.id && song.album) set(song.album)
+      else cached('album:' + o.id, () => Music.Album(o.id)).then((v) => set(v?.album?.name)).catch(() => {})
+    } else if (o.view === 'playlist') {
+      playlists().then((l) => set(l.find((p) => p.id === o.id)?.name)).catch(() => {})
+    } else if (o.view === 'artist') {
+      cached('artist:' + o.id, () => Music.Artist(o.id)).then((v) => set(v?.artist?.name)).catch(() => {})
+    }
+    return () => (live = false)
+  })
 
   // The three parts, each row with its index in the queue (edits and drops use those).
   const rows = $derived(items.map((it, i) => ({ it, i })))
@@ -123,15 +146,6 @@
     else if (e.key === 'Delete' || e.key === 'Backspace') { e.preventDefault(); remove(i, true) }
   }
 
-  async function clear() {
-    let saved
-    if (!(await attempt(async () => (saved = await player.clear()), "Couldn't clear the queue."))) return
-    if (!saved?.songs?.length) return
-    toast('Queue cleared', {
-      action: 'Undo',
-      onaction: () => attempt(() => player.restore(saved), "Couldn't bring the queue back."),
-    })
-  }
 </script>
 
 {#snippet row(r)}
@@ -153,7 +167,7 @@
     data-gap={dragFrom < 0 ? undefined : gap === r.i ? 'before' : gap === r.i + 1 && r.i === items.length - 1 ? 'after' : undefined}
   >
     {#snippet leading()}
-      <CoverPlaying id={r.it.song.coverArt} size={36} state={isCurrent ? (playing ? 'Playing' : 'Paused') : ''} />
+      <CoverPlaying id={r.it.song.coverArt} size={40} state={isCurrent ? (playing ? 'Playing' : 'Paused') : ''} />
     {/snippet}
     {#snippet trailing()}
       <IconButton icon={X} label="Remove from the queue" size="sm" tabindex="-1" onclick={(e) => { e.stopPropagation(); remove(r.i, false) }} />
@@ -162,10 +176,6 @@
 {/snippet}
 
 <div class="queue-pane">
-  <div class="bar">
-    <span class="count">{items.length ? plural(items.length, 'song') + (left ? ` · ${longDuration(left)} left` : '') : ''}</span>
-    <IconButton icon={Trash2} label="Clear the queue" size="sm" disabled={!items.length} onclick={clear} />
-  </div>
   <div class="scroll gk-scroll">
     {#if items.length}
       <div
@@ -179,11 +189,11 @@
         ondrop={drop}
       >
         {#if current.length}
-          <p class="heading" role="presentation">Now playing</p>
+          <p class="heading" role="presentation">Now playing{#if fromName}<span class="from">{` · From ${fromName}`}</span>{/if}</p>
           {#each current as r (r.it.uid)}{@render row(r)}{/each}
         {/if}
         {#if next.length}
-          <p class="heading" role="presentation">Next up</p>
+          <p class="heading" role="presentation">Up next<span class="count">{` · ${plural(next.length, 'song')}${upNext ? ` · ${longDuration(upNext)}` : ''}`}</span></p>
           {#each next.slice(0, nextLimit) as r (r.it.uid)}{@render row(r)}{/each}
           {#if next.length > nextLimit}
             <button type="button" class="more" onclick={() => (nextLimit += STEP * 2)}>Show {Math.min(STEP * 2, next.length - nextLimit)} more of {next.length - nextLimit}</button>
@@ -205,19 +215,22 @@
 
 <style>
   .queue-pane { height: 100%; display: flex; flex-direction: column; min-height: 0; }
-  /* Always the same height, empty or not, so nothing below it moves. */
-  .bar { flex: none; display: flex; align-items: center; gap: var(--space-4); height: 32px; padding: 0 var(--space-5) 0 var(--space-6); }
-  .count { flex: 1; min-width: 0; font-size: var(--text-sm); color: var(--text-2); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
   .scroll { flex: 1; min-height: 0; padding: 0 var(--space-4) var(--space-6); display: flex; flex-direction: column; }
   .rows { display: flex; flex-direction: column; gap: 1px; outline: none; }
-  .heading { margin: var(--space-5) var(--space-4) var(--space-2); font-size: var(--text-xs); font-weight: var(--weight-semibold); color: var(--text-2); }
-  .heading:first-child { margin-top: var(--space-2); }
+  .heading {
+    margin: var(--space-7) var(--space-4) var(--space-3); font-size: var(--text-md); font-weight: var(--weight-semibold); color: var(--text);
+    white-space: nowrap; overflow: hidden; text-overflow: ellipsis;
+  }
+  .heading:first-child { margin-top: var(--space-4); }
+  .from { color: var(--text); }
+  .count { font-weight: var(--weight-regular); color: var(--text-2); }
   .more {
     align-self: flex-start; margin: var(--space-3) var(--space-4); padding: var(--space-2) var(--space-4); border: none;
     border-radius: var(--radius-sm); background: var(--fill); color: var(--text); font-size: var(--text-sm);
   }
   .more:hover { background: color-mix(in srgb, var(--fill) 100%, var(--text) 8%); }
-  .rows :global(.gk-list-row) { min-height: 48px; padding-top: var(--space-2); padding-bottom: var(--space-2); }
+  .rows :global(.gk-list-row) { min-height: 54px; padding-top: var(--space-2); padding-bottom: var(--space-2); }
+  .rows :global(.gk-list-row .title) { font-size: var(--text-base); }
   .rows :global([data-current] .title) { color: var(--accent-text); }
   /* Played songs: dimmer text and artwork, still readable (--text-2 is at least 4.5:1). */
   .rows :global([data-played] .title) { color: var(--text-2); }

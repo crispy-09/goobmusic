@@ -1,21 +1,24 @@
 <!--
-  Now Playing, a full view over the content (nav.overlay === 'nowplaying'): large artwork on one side, the lyrics on
-  the other ("Show lyrics" setting), over a soft backdrop made from the cover's colour mixed with the theme (setting
-  "artworkColors"; 'off' leaves the plain window colour). A new song cross-fades the backdrop once; nothing here
-  animates continuously (no blur, no moving gradient), so an open Now Playing costs nothing while it sits still.
-  Escape, Back or the close button close it; the transport bar stays below.
+  Now Playing, a full view over the card (nav.overlay === 'nowplaying'): the cover large on the left with the title
+  and its heart, the artist, the seek bar and the transport buttons under it; the lyrics large on the right ("Show
+  lyrics" setting), the line being sung bright and the others dimmed. Behind it a soft wash of the cover's colour
+  (setting "artworkColors"; 'off' leaves the card's colour): several blurred pools of the colour mixed with the
+  card's background, so text keeps the theme's contrast with any cover and any accent. A new song cross-fades the
+  wash once; nothing here animates continuously (no filter, no moving gradient), so an open Now Playing costs
+  nothing while it sits still. Escape, Back or the transport bar's Now Playing button close it.
 -->
 <script>
-  import { IconButton, tooltip } from '@goobkit/ui'
-  import ChevronDown from '@lucide/svelte/icons/chevron-down'
+  import { tooltip } from '@goobkit/ui'
   import AudioLines from '@lucide/svelte/icons/audio-lines'
   import Cover from './Cover.svelte'
   import Lyrics from './Lyrics.svelte'
   import Empty from './Empty.svelte'
   import LikeButton from './LikeButton.svelte'
+  import SeekBar from './SeekBar.svelte'
+  import TransportButtons from './TransportButtons.svelte'
   import { music } from '../lib/music.svelte.js'
   import { settings } from '../lib/settings.svelte.js'
-  import { nav, navigate } from '../lib/nav.svelte.js'
+  import { navigate } from '../lib/nav.svelte.js'
   import { artworkColorsOn } from '../lib/accent.js'
   import { coverColor, rgbVar } from '../lib/tint.js'
 
@@ -37,7 +40,6 @@
     })
   })
 
-  const close = () => (nav.overlay = null)
   const go = (route) => navigate(route)
 </script>
 
@@ -48,33 +50,29 @@
     {/each}
   </div>
 
-  <header class="gk-drag">
-    <IconButton icon={ChevronDown} label="Close Now Playing" onclick={close} />
-  </header>
-
   {#if !song}
     <Empty icon={AudioLines} title="Nothing playing" text="Pick an album, a playlist or a song to start." />
   {:else}
     <div class="body" class:solo={!settings.lyrics}>
       <div class="now">
         <div class="art"><Cover id={song.coverArt} size="100%" px={900} radius="var(--radius-xl)" /></div>
-        <div class="text">
-          <div class="titles">
+        <div class="titles">
+          <div class="titleline">
             <h2 class="gk-selectable" use:tooltip={song.title}>{song.title || 'Untitled'}</h2>
-            {#if song.artist}
-              {#if song.artistId}
-                <button type="button" class="link" onclick={() => go({ view: 'artist', id: song.artistId, title: song.artist })}>{song.artist}</button>
-              {:else}<span class="sub">{song.artist}</span>{/if}
-            {/if}
-            {#if song.album}
-              {#if song.albumId}
-                <button type="button" class="link sub" onclick={() => go({ view: 'album', id: song.albumId, title: song.album })}>{song.album}</button>
-              {:else}<span class="sub">{song.album}</span>{/if}
-            {/if}
-            {#if problem}<p class="problem" role="status">{problem}</p>{/if}
+            <LikeButton {song} />
           </div>
-          <LikeButton {song} />
+          {#if song.artist}
+            {#if song.artistId}
+              <button type="button" class="link" onclick={() => go({ view: 'artist', id: song.artistId, title: song.artist })}>{song.artist}</button>
+            {:else}<span class="sub">{song.artist}</span>{/if}
+          {/if}
         </div>
+        {#if problem}
+          <p class="problem" role="status">{problem}</p>
+        {:else}
+          <div class="seek"><SeekBar /></div>
+        {/if}
+        <div class="controls"><TransportButtons size="lg" /></div>
       </div>
       {#if settings.lyrics}<div class="words"><Lyrics size="lg" /></div>{/if}
     </div>
@@ -84,46 +82,52 @@
 <style>
   .np { position: absolute; inset: 0; z-index: 10; display: flex; flex-direction: column; background: var(--bg); container: np / inline-size; overflow: hidden; }
   .backdrop { position: absolute; inset: 0; pointer-events: none; }
-  /* The cover's colour only ever reaches the page mixed with the window colour, so text keeps its contrast with any
-     accent and in both themes: a quiet wash at the top fading to the window colour at the bottom. */
+  /* The wash: the cover's colour only ever reaches the page mixed with the card's colour. Pools of it, strongest
+     behind the artwork, over a faint overall tint; soft edges stand in for a blur (no filter to draw). */
   .layer { position: absolute; inset: 0; background: var(--bg); animation: in var(--duration-slow) ease-out; }
   .layer.tinted {
     background:
-      radial-gradient(120% 80% at 20% 0%, color-mix(in srgb, rgb(var(--art-rgb)) 30%, var(--bg)), transparent 70%),
-      linear-gradient(color-mix(in srgb, rgb(var(--art-rgb)) 16%, var(--bg)), var(--bg));
+      radial-gradient(55% 75% at 24% 42%, color-mix(in srgb, rgb(var(--art-rgb)) 42%, var(--bg)), transparent 72%),
+      radial-gradient(45% 55% at 78% 22%, color-mix(in srgb, rgb(var(--art-rgb)) 20%, var(--bg)), transparent 70%),
+      radial-gradient(60% 50% at 62% 105%, color-mix(in srgb, rgb(var(--art-rgb)) 18%, var(--bg)), transparent 70%),
+      color-mix(in srgb, rgb(var(--art-rgb)) 9%, var(--bg));
   }
   @keyframes in { from { opacity: 0; } }
-  header { position: relative; flex: none; height: 44px; display: flex; align-items: center; padding: 0 var(--space-5); }
-  header :global(button) { --wails-draggable: no-drag; }
   .body {
-    position: relative; flex: 1; min-height: 0; display: grid; grid-template-columns: minmax(220px, 420px) minmax(0, 1fr);
-    gap: var(--space-8); padding: 0 var(--space-8) var(--space-6); align-items: start;
+    position: relative; flex: 1; min-height: 0; display: grid;
+    grid-template-columns: minmax(240px, 1fr) minmax(0, 1.25fr); gap: var(--space-8);
+    padding: var(--space-8) var(--space-8) var(--space-6); align-items: center;
   }
-  .now { display: flex; flex-direction: column; gap: var(--space-6); min-width: 0; padding-top: var(--space-4); }
-  .art { width: min(100%, calc(100vh - 300px)); min-width: 180px; }
+  .now {
+    justify-self: center; width: min(100%, 440px, calc(100vh - 340px)); min-width: 220px;
+    display: flex; flex-direction: column; align-items: stretch; gap: var(--space-5);
+  }
+  .art { width: 100%; }
   .art :global(.cover) { box-shadow: var(--shadow-lg); }
-  .text { display: flex; align-items: flex-start; gap: var(--space-4); min-width: 0; }
-  .titles { flex: 1; min-width: 0; display: flex; flex-direction: column; gap: 2px; }
+  .titles { display: flex; flex-direction: column; align-items: center; gap: var(--space-1); min-width: 0; text-align: center; margin-top: var(--space-2); }
+  .titleline { display: flex; align-items: center; justify-content: center; gap: var(--space-3); max-width: 100%; }
   h2 {
-    margin: 0; font-size: var(--text-2xl); font-weight: var(--weight-semibold); line-height: var(--leading-tight);
-    display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 2; line-clamp: 2; overflow: hidden; overflow-wrap: anywhere;
+    margin: 0; font-size: var(--text-2xl); font-weight: 700; line-height: var(--leading-tight); min-width: 0;
+    overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
   }
   .link, .sub {
-    align-self: flex-start; max-width: 100%; border: none; background: none; padding: 0; text-align: left;
-    font-size: var(--text-lg); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; color: var(--text-2);
+    max-width: 100%; border: none; background: none; padding: 0; font-size: var(--text-lg);
+    overflow: hidden; text-overflow: ellipsis; white-space: nowrap; color: var(--text-2);
   }
-  .link:first-of-type:not(.sub) { color: var(--text); }
-  .link:hover { text-decoration: underline; }
-  .problem { margin: var(--space-3) 0 0; font-size: var(--text-md); color: var(--text-2); line-height: var(--leading-tight); }
-  .body.solo { grid-template-columns: minmax(220px, 420px); justify-content: center; }
+  .link:hover { text-decoration: underline; color: var(--text); }
+  .problem { margin: 0; font-size: var(--text-md); color: var(--text-2); line-height: var(--leading-tight); text-align: center; }
+  .controls { margin-top: calc(-1 * var(--space-2)); }
+  .body.solo { grid-template-columns: minmax(240px, 440px); justify-content: center; }
   .words { position: relative; min-width: 0; height: 100%; overflow: hidden; display: flex; flex-direction: column; }
   .words > :global(.lyrics) { position: absolute; inset: 0; height: auto; }
-  /* Narrow: the artwork shrinks to a row above the lyrics. */
+  /* Narrow: the artwork shrinks to a row above the lyrics; the transport bar below has the controls. */
   @container np (max-width: 680px) {
-    .body { grid-template-columns: 1fr; grid-template-rows: auto minmax(0, 1fr); gap: var(--space-4); padding: 0 var(--space-6) var(--space-4); align-items: stretch; }
-    .now { flex-direction: row; align-items: center; padding-top: 0; }
-    .art { width: 88px; min-width: 0; flex: none; }
-    .text { flex: 1; }
+    .body { grid-template-columns: 1fr; grid-template-rows: auto minmax(0, 1fr); gap: var(--space-4); padding: var(--space-6) var(--space-6) var(--space-4); align-items: stretch; }
+    .now { flex-direction: row; align-items: center; width: 100%; justify-self: stretch; }
+    .art { width: 88px; flex: none; }
+    .titles { flex: 1; align-items: flex-start; text-align: left; margin: 0; }
+    .titleline { justify-content: flex-start; }
     h2 { font-size: var(--text-xl); }
+    .seek, .controls, .problem { display: none; }
   }
 </style>

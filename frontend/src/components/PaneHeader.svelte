@@ -17,7 +17,7 @@
     display: flex; align-items: baseline; gap: var(--space-5); flex-wrap: wrap; row-gap: var(--space-4);
     padding: var(--space-6) var(--content-pad, var(--space-7)) var(--space-5);
   }
-  h1 { margin: 0; font-size: calc(var(--text-2xl) * 1.3); font-weight: var(--weight-semibold); min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  h1 { margin: 0; font-size: calc(var(--text-2xl) * 1.5); font-weight: 700; letter-spacing: -0.01em; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
   .note { flex: 1; font-size: var(--text-md); color: var(--text-2); white-space: nowrap; }
   .actions { margin-left: auto; align-self: center; display: flex; align-items: center; gap: var(--space-3); min-width: 0; }
 </style>

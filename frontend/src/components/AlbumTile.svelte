@@ -66,7 +66,7 @@
   .open :global(.cover) { margin-bottom: var(--space-3); transition: filter var(--duration-fast); }
   .open:hover :global(.cover) { filter: brightness(0.92); }
   .name, .sub { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-  .name { font-size: var(--text-md); font-weight: var(--weight-medium); }
+  .name { font-size: var(--text-base); font-weight: var(--weight-semibold); }
   .current .name { color: var(--accent-text); }
   .sub { font-size: var(--text-sm); color: var(--text-2); }
   /* The cover is square and fills the tile's width, so its corners are at the tile's width from the top. */

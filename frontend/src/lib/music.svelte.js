@@ -166,6 +166,17 @@ export async function attempt(fn, fallback = "Couldn't do that. Try again.") {
   }
 }
 
+/** Empties the queue, with Undo in the toast that says so. */
+export async function clearQueue() {
+  let saved
+  if (!(await attempt(async () => (saved = await player.clear()), "Couldn't clear the queue."))) return
+  if (!saved?.songs?.length) return
+  toast('Queue cleared', {
+    action: 'Undo',
+    onaction: () => attempt(() => player.restore(saved), "Couldn't bring the queue back."),
+  })
+}
+
 /** Adds songs to the queue (next, or at the end) and confirms it. */
 export const enqueue = (songs, next) =>
   attempt(async () => {

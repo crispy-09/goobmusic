@@ -100,7 +100,7 @@
         onshowall={result.songs.length > FEW || !songsDone ? () => (allSongs = !allSongs) : undefined}
       >
         <div class="songs">
-          <SongList {songs} numbers="cover" label="Songs" onend={allSongs && !songsDone ? moreSongs : undefined} />
+          <SongList {songs} numbers="cover" header={false} label="Songs" onend={allSongs && !songsDone ? moreSongs : undefined} />
         </div>
       </ShelfSection>
     {/if}
@@ -129,5 +129,5 @@
   }
   .view > :global(*) { flex: none; }
   .pad { padding: 0 var(--content-pad, var(--space-7)); }
-  .songs { padding: 0 calc(var(--content-pad, var(--space-7)) - var(--space-4)); }
+  .songs { padding: 0; }
 </style>

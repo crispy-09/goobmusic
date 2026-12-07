@@ -72,8 +72,11 @@
             use:tooltip={compact ? p.name : ''}
             onclick={() => navigate({ view: 'playlist', id: p.id, title: p.name })}
           >
-            <Cover id={p.coverArt} size={22} px={48} radius="var(--radius-xs)" />
-            <span class="name">{p.name || 'Untitled playlist'}</span>
+            <Cover id={p.coverArt} size={compact ? 32 : 34} px={80} radius="var(--radius-sm)" />
+            <span class="text">
+              <span class="name">{p.name || 'Untitled playlist'}</span>
+              {#if !compact}<span class="count">{p.songCount === 1 ? '1 song' : `${(p.songCount ?? 0).toLocaleString()} songs`}</span>{/if}
+            </span>
             {#if on}
               <span class="now" class:paused={!playing}><AudioLines size={13} strokeWidth={2.25} aria-hidden="true" /></span>
               <span class="gk-visually-hidden">{playing ? ', playing' : ', paused'}</span>
@@ -91,22 +94,28 @@
 
 <style>
   .side { display: contents; }
+  /* On the frame: roomier rows than GoobKit's default (36 px, larger type), and a little more air around groups. */
+  .side :global(.gk-sidebar-item) { height: 36px; gap: var(--space-5); padding: 0 var(--space-4); font-size: var(--text-lg); border-radius: var(--radius-lg); }
+  .side :global(nav) { padding-top: var(--space-3); gap: var(--space-1); }
+  .side :global(.gk-sidebar-heading) { margin: var(--space-6) var(--space-4) var(--space-3); font-size: var(--text-sm); }
   .item { display: block; flex: none; }
   .playlist {
-    display: flex; align-items: center; gap: var(--space-4); width: 100%; min-height: 30px; flex: none;
-    padding: var(--space-1) var(--space-4) var(--space-1) var(--space-2); border: none; border-radius: var(--radius-md);
-    background: transparent; text-align: left; font-size: var(--text-base); color: var(--text);
+    display: flex; align-items: center; gap: var(--space-5); width: 100%; min-height: 46px; flex: none;
+    padding: var(--space-2) var(--space-4) var(--space-2) var(--space-3); border: none; border-radius: var(--radius-lg);
+    background: transparent; text-align: left; font-size: var(--text-lg); color: var(--text);
   }
   .playlist:hover { background: var(--hover); }
   .playlist.selected { background: color-mix(in srgb, var(--text) 10%, transparent); }
-  .name { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  .text { flex: 1; min-width: 0; display: flex; flex-direction: column; line-height: var(--leading-tight); }
+  .name, .count { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  .count { font-size: var(--text-sm); color: var(--text-2); margin-top: 2px; }
   .now { flex: none; display: grid; color: var(--accent-text); }
   .now.paused { color: var(--text-2); }
 
   /* Narrow windows: icons and covers only (the names stay for screen readers). */
   .compact :global(.gk-sidebar-heading) { height: 0; margin: var(--space-3) var(--space-4); overflow: hidden; border-top: 0.5px solid var(--separator); }
   .compact :global(.gk-sidebar-item) { justify-content: center; padding: 0; }
-  .compact :global(.gk-sidebar-item .label), .compact .name {
+  .compact :global(.gk-sidebar-item .label), .compact .text {
     position: absolute; width: 1px; height: 1px; overflow: hidden; clip: rect(0 0 0 0); white-space: nowrap;
   }
   .compact .playlist { justify-content: center; padding: var(--space-1) 0; position: relative; }

@@ -1,12 +1,14 @@
 <!--
-  The main window. The sidebar holds the library (and the user's playlists); the top bar has Back/Forward, the
-  search field and Settings; the content area shows one route at a time (lib/nav), with the right panel (queue or
-  lyrics) beside it and the transport bar along the bottom. Now Playing and Settings are full views over the
-  content. Until there is a login, the content area is the sign-in form (Settings stay reachable).
-  Narrow windows: the sidebar shows icons only, and the right panel floats over the content.
+  The main window, a frame (components/FrameWindow) around a card. On the frame: the top bar (Back/Forward, the
+  search field, Settings), the sidebar (the library and the user's playlists), the right panel (queue or lyrics)
+  and the transport bar along the bottom. In the card (rounded, with a thin border, a step lighter than the frame):
+  one route at a time (lib/nav), and Now Playing and Settings as full views over it. Until there is a login, the
+  card holds the sign-in form (Settings stay reachable).
+  Narrow windows: the sidebar shows icons only, and the right panel floats over the card.
 -->
 <script>
-  import { AppWindow, Toaster, onEscape } from '@goobkit/ui'
+  import { Toaster, onEscape } from '@goobkit/ui'
+  import FrameWindow from './components/FrameWindow.svelte'
   import { Events, System } from '@wailsio/runtime'
   import AppSidebar from './components/AppSidebar.svelte'
   import TopBar from './components/TopBar.svelte'
@@ -64,8 +66,8 @@
   // --- layout by window width ---
   let width = $state(window.innerWidth)
   const compact = $derived(width < 780)
-  const sidebarWidth = $derived(compact ? 72 : 220)
-  // The panel docks beside the content while the content keeps at least 460 px; else it floats over it.
+  const sidebarWidth = $derived(compact ? 76 : 232)
+  // The panel docks beside the card while the card keeps at least 460 px; else it floats over it.
   const panelFloats = $derived(width - sidebarWidth - 320 < 460)
   // Over Settings the panel is hidden; over Now Playing (which shows the lyrics itself) only the queue floats.
   const panelOpen = $derived(
@@ -141,11 +143,12 @@
 
 <svelte:window onkeydown={keys} onmouseup={mouse} bind:innerWidth={width} />
 
-<AppWindow {sidebarWidth}>
+<FrameWindow {sidebarWidth}>
   {#snippet sidebar()}<AppSidebar {compact} />{/snippet}
   {#snippet toolbar()}<TopBar bind:search {signedIn} {compact} />{/snippet}
-  <div class="main" class:compact>
-    <div class="row">
+  {#snippet bottom()}{#if signedIn}<TransportBar />{/if}{/snippet}
+  <div class="main" class:compact class:docked={panelOpen && !panelFloating} class:signedout={!signedIn}>
+    <div class="card">
       <div class="stage">
         {#if music.ready}
           {#if !signedIn}
@@ -160,26 +163,33 @@
         {/if}
         {#if nav.overlay === 'nowplaying' && signedIn}<NowPlayingView />{/if}
       </div>
-      {#if panelOpen && !panelFloating}<RightPanel />{/if}
       {#if nav.overlay === 'settings'}<SettingsView onshortcuts={() => (shortcutsOpen = true)} />{/if}
-      {#if panelOpen && panelFloating}<RightPanel overlay />{/if}
     </div>
-    {#if signedIn}<TransportBar />{/if}
+    {#if panelOpen && !panelFloating}<RightPanel />{/if}
+    {#if panelOpen && panelFloating}<RightPanel overlay />{/if}
   </div>
-</AppWindow>
+</FrameWindow>
 <ShortcutsSheet bind:open={shortcutsOpen} />
 <Toaster />
 
 <style>
-  /* The content area: the top bar already sits under the traffic lights, so nothing in here leaves room for them. */
+  /* Beside the sidebar: the card, and the docked right panel on the frame. */
   .main {
-    --gk-titlebar: 0px; --content-pad: var(--space-7); --topbar-height: 44px;
-    height: 100%; display: flex; flex-direction: column; min-width: 0; container: main / inline-size;
+    --content-pad: var(--space-7);
+    flex: 1; min-width: 0; min-height: 0; display: flex; position: relative; container: main / inline-size;
+    padding: 0 var(--space-5) var(--space-2) 0;
   }
-  :global(html[data-titlebar='inset']) .main { --topbar-height: 52px; }
+  .main.docked { padding-right: 0; }
+  .main.signedout { padding-bottom: var(--space-5); }
   .main.compact { --content-pad: var(--space-6); }
-  .row { flex: 1; min-height: 0; display: flex; position: relative; }
-  .stage { flex: 1; min-width: 0; min-height: 0; position: relative; overflow: hidden; container: content / inline-size; }
+  /* The card: the page's own ground. Inside it --bg is the card's colour, so everything drawn "on the window"
+     (headers fading to the background, sticky rows, Now Playing's wash) meets the card, not the frame. */
+  .card {
+    --bg: var(--card);
+    flex: 1; min-width: 0; min-height: 0; position: relative; overflow: hidden; isolation: isolate;
+    background: var(--bg); border: 1px solid var(--card-border); border-radius: var(--radius-xl);
+  }
+  .stage { position: absolute; inset: 0; overflow: hidden; container: content / inline-size; }
   .view { position: absolute; inset: 0; display: flex; flex-direction: column; overflow: hidden; background: var(--bg); }
   .view > :global(*) { flex: 1; min-height: 0; }
   /* Toasts sit above the transport bar. */

@@ -4,7 +4,7 @@
   artists (left out when there are none).
 -->
 <script>
-  import { Button, Notice, toast } from '@goobkit/ui'
+  import { Button, IconButton, Notice, toast } from '@goobkit/ui'
   import { Music } from '../../bindings/goobmusic/index.js'
   import Play from '@lucide/svelte/icons/play'
   import Pause from '@lucide/svelte/icons/pause'
@@ -73,7 +73,7 @@
     <PageHeader cover={artist?.coverArt} round kind="Artist" title={artist?.name || route.title || 'Unknown artist'} meta={plural(albums.length, 'album')}>
       {#snippet actions()}
         <Button variant="primary" icon={playing ? Pause : Play} disabled={!albums.length} onclick={() => play(false)}>{playing ? 'Pause' : 'Play'}</Button>
-        <Button icon={Shuffle} disabled={!albums.length} onclick={() => play(true)}>Shuffle</Button>
+        <IconButton icon={Shuffle} label="Shuffle" disabled={!albums.length} onclick={() => play(true)} />
       {/snippet}
     </PageHeader>
 
@@ -83,7 +83,7 @@
         showAllLabel={topAll ? 'Show fewer' : 'Show all'}
         onshowall={extras.topSongs.length > 5 ? () => (topAll = !topAll) : undefined}
       >
-        <div class="songs"><SongList songs={top} numbers="cover" label="Top songs" /></div>
+        <div class="songs"><SongList songs={top} numbers="cover" header={false} label="Top songs" /></div>
       </ShelfSection>
     {/if}
 
@@ -107,5 +107,5 @@
   .view { height: 100%; container-type: inline-size; display: flex; flex-direction: column; gap: var(--space-7); padding-bottom: var(--space-8); }
   .view > :global(*) { flex: none; }
   .pad { padding: 0 var(--content-pad, var(--space-7)); }
-  .songs { padding: 0 calc(var(--content-pad, var(--space-7)) - var(--space-4)); }
+  .songs { padding: 0; }
 </style>

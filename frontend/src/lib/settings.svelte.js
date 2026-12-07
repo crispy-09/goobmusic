@@ -32,6 +32,7 @@ export const defaults = {
   artworkColors: 'headers', // 'headers': Now Playing and page headers take colour from the artwork; 'app': the whole app's accent follows the song; 'off'
   // Home: its sections in order, each on or off (Edit Home, or Settings > Home)
   home: [
+    { id: 'picks', on: true }, // quick picks: random songs in three columns
     { id: 'playlists', on: true }, // quick tiles for the user's playlists
     { id: 'liked', on: true }, // liked songs and albums
     { id: 'newest', on: true }, // recently added albums

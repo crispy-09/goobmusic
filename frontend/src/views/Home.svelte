@@ -1,6 +1,6 @@
 <!--
-  Home: the sections of the "home" setting, in its order, those switched on (lib/home.js). Playlists as quick
-  tiles, Liked (songs and albums), and album shelves (recently added, recently played, most played, random picks
+  Home: the sections of the "home" setting, in its order, those switched on (lib/home.js). Quick picks (random
+  songs, three columns in a bordered card, paged with ‹ › and reshuffled on request), playlists as quick tiles, Liked (songs and albums), and album shelves (recently added, recently played, most played, random picks
   with a reshuffle button), each with "Show all". A section still loading shows grey shapes; an empty one is left
   out; a library with nothing in it gets a short explanation. "Edit Home" switches and reorders the sections here.
 -->
@@ -16,6 +16,7 @@
   import Disc3 from '@lucide/svelte/icons/disc-3'
   import LayoutGrid from '@lucide/svelte/icons/layout-grid'
   import ShelfSection from '../components/ShelfSection.svelte'
+  import QuickPicks from '../components/QuickPicks.svelte'
   import AlbumGrid from '../components/AlbumGrid.svelte'
   import Cover from '../components/Cover.svelte'
   import Skeleton from '../components/Skeleton.svelte'
@@ -41,7 +42,9 @@
 
   // What each section shows: undefined while loading, null when it failed, else its items.
   let got = $state({})
+  const PICKS = 15
   const loaders = {
+    picks: () => Music.RandomSongs(PICKS * 2),
     playlists: () => playlists(),
     liked: () => cached('liked', () => Music.Liked()),
     // Recently added changes rarely; played lists change as you listen, so they are fetched each visit.
@@ -50,7 +53,9 @@
     frequent: () => Music.AlbumList('frequent', SHELF, 0),
     random: () => Music.AlbumList('random', SHELF, 0),
   }
+  let pickPage = $state(0)
   function load(id) {
+    if (id === 'picks') pickPage = 0
     got[id] = undefined
     loaders[id]().then((v) => (got[id] = v ?? [])).catch(() => (got[id] = null))
   }
@@ -123,17 +128,27 @@
     {#each shown as s (s.id)}
       {#if loading(s.id)}
         <div class="sk">
-          <ShelfSection title={s.label}><Skeleton kind={s.id === 'playlists' ? 'tiles' : 'shelf'} count={s.id === 'playlists' ? 4 : 8} /></ShelfSection>
+          <ShelfSection title={s.label}><Skeleton kind={s.id === 'playlists' || s.id === 'picks' ? 'tiles' : 'shelf'} count={s.id === 'playlists' ? 4 : s.id === 'picks' ? 6 : 8} /></ShelfSection>
         </div>
       {:else if !isEmpty(s.id)}
-        {#if s.id === 'playlists'}
+        {#if s.id === 'picks'}
+          <ShelfSection
+            title="Quick picks"
+            onpage={(d) => (pickPage = Math.max(0, pickPage + d))}
+            canBack={pickPage > 0}
+            canForward={(pickPage + 1) * PICKS < got.picks.length}
+          >
+            {#snippet actions()}<IconButton icon={Shuffle} label="New picks" size="sm" onclick={() => load('picks')} />{/snippet}
+            <QuickPicks songs={got.picks} page={pickPage} perPage={PICKS} />
+          </ShelfSection>
+        {:else if s.id === 'playlists'}
           <ShelfSection title="Playlists" onshowall={got.playlists.length > TILES ? () => navigate({ view: 'playlists' }) : undefined}>
             <ul class="tiles" aria-label="Playlists">
               {#each got.playlists.slice(0, TILES) as p (p.id)}
                 {@const on = isPlayingFrom('playlist', p.id)}
                 <li class="qt" class:on>
                   <button type="button" class="qt-open" onclick={() => navigate({ view: 'playlist', id: p.id, title: p.name })}>
-                    <Cover id={p.coverArt} size={56} px={120} radius="var(--radius-md) 0 0 var(--radius-md)" />
+                    <Cover id={p.coverArt} size={56} px={120} radius="var(--radius-lg) 0 0 var(--radius-lg)" />
                     <span class="qt-name">{p.name || 'Untitled'}{#if on}<span class="gk-visually-hidden">, playing</span>{/if}</span>
                   </button>
                   {#if p.songCount}
@@ -169,8 +184,8 @@
   /* width: WebKitGTK sizes the playlist tiles' grid for another width than it lays it out at when the column only
      stretches it, and the tiles then overlap the next shelf. */
   .view > :global(*) { flex: none; width: 100%; }
-  .top { display: flex; align-items: center; gap: var(--space-5); padding: var(--space-6) var(--content-pad, var(--space-7)) 0; }
-  h1 { flex: 1; margin: 0; font-size: calc(var(--text-2xl) * 1.3); font-weight: var(--weight-semibold); }
+  .top { display: flex; align-items: center; gap: var(--space-5); padding: var(--space-7) var(--content-pad, var(--space-7)) 0; margin-bottom: calc(-1 * var(--space-3)); }
+  h1 { flex: 1; margin: 0; font-size: calc(var(--text-2xl) * 1.5); font-weight: 700; letter-spacing: -0.01em; }
   .edit { padding: 0 var(--content-pad, var(--space-7)); max-width: 640px; }
   .pad { padding: 0 var(--content-pad, var(--space-7)); }
 
@@ -182,9 +197,10 @@
   .qt { position: relative; min-width: 0; }
   .qt-open {
     width: 100%; display: flex; align-items: center; gap: var(--space-5); padding: 0; border: none; text-align: left;
-    background: var(--surface); border-radius: var(--radius-md); overflow: hidden; transition: background var(--duration-fast);
+    background: color-mix(in srgb, var(--text) 5%, transparent); border-radius: var(--radius-lg); overflow: hidden;
+    transition: background var(--duration-fast);
   }
-  .qt-open:hover { background: color-mix(in srgb, var(--surface) 100%, var(--text) 6%); }
+  .qt-open:hover { background: color-mix(in srgb, var(--text) 9%, transparent); }
   .qt-open :global(.cover) { box-shadow: none; }
   .qt-name {
     flex: 1; min-width: 0; padding-right: 44px; font-size: var(--text-base); font-weight: var(--weight-semibold);

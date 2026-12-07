@@ -4,6 +4,7 @@
 import { settings, setSetting, defaults } from './settings.svelte.js'
 
 export const sectionInfo = {
+  picks: { label: 'Quick picks', text: 'Songs picked at random, a page of them at a time.' },
   playlists: { label: 'Playlists', text: 'Your playlists as quick tiles.' },
   liked: { label: 'Liked', text: 'Liked songs and albums.' },
   newest: { label: 'Recently added', text: 'Albums new to the library.' },

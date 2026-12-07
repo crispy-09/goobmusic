@@ -1,14 +1,15 @@
 <!--
-  What the user has liked (starred on the server): albums and artists on shelves, then every liked song. Unliking
-  a song here takes it off the list, with Undo.
+  What the user has liked (starred on the server): a header like a playlist's (a heart tile, "Liked songs", the
+  count and length; Play, Shuffle, Download with "Keep downloaded", the All / Downloaded filter), albums and artists
+  on shelves, then every liked song as a sortable table. Unliking a song here takes it off the list, with Undo.
 -->
 <script>
-  import { Button, Notice, toast } from '@goobkit/ui'
+  import { Button, IconButton, Notice, toast } from '@goobkit/ui'
   import { Music } from '../../bindings/goobmusic/index.js'
   import Heart from '@lucide/svelte/icons/heart'
   import Play from '@lucide/svelte/icons/play'
   import Shuffle from '@lucide/svelte/icons/shuffle'
-  import PaneHeader from '../components/PaneHeader.svelte'
+  import PageHeader from '../components/PageHeader.svelte'
   import ShelfSection from '../components/ShelfSection.svelte'
   import AlbumGrid from '../components/AlbumGrid.svelte'
   import ArtistList from '../components/ArtistList.svelte'
@@ -22,7 +23,7 @@
   import { cached, setLiked } from '../lib/library.svelte.js'
   import { keepScroll } from '../lib/scroll.js'
   import { playAll } from '../lib/menus.js'
-  import { errorText, plural } from '../lib/util.js'
+  import { errorText, plural, longDuration } from '../lib/util.js'
 
   let { route } = $props()
 
@@ -43,6 +44,8 @@
 
   const songs = $derived(liked?.songs ?? [])
   const empty = $derived(liked && !songs.length && !liked.albums.length && !liked.artists.length)
+  const total = $derived(songs.reduce((t, s) => t + (s.duration || 0), 0))
+  const shelves = $derived(!!liked && (liked.albums.length > 0 || liked.artists.length > 0))
 
   // An unliked song leaves the list; Undo likes it again and puts it back where it was.
   function changed(song, on) {
@@ -61,16 +64,14 @@
 </script>
 
 <div class="view gk-scroll" use:keepScroll={route}>
-  <PaneHeader title="Liked" note={songs.length ? plural(songs.length, 'song') : ''}>
+  <PageHeader icon={Heart} kind="Collection" title="Liked songs" meta={songs.length ? [plural(songs.length, 'song'), total ? longDuration(total) : ''] : []}>
     {#snippet actions()}
-      {#if songs.length}
-        <Button size="sm" variant="primary" icon={Play} onclick={() => playAll(songs, false, null)}>Play</Button>
-        <Button size="sm" icon={Shuffle} onclick={() => playAll(songs, true, null)}>Shuffle</Button>
-      {/if}
+      <Button variant="primary" icon={Play} disabled={!songs.length} onclick={() => playAll(songs, false, null)}>Play</Button>
+      <IconButton icon={Shuffle} label="Shuffle" disabled={!songs.length} onclick={() => playAll(songs, true, null)} />
       {#if !showDownloaded}<DownloadControl kind="liked" disabled={!songs.length} />{/if}
-      <DownloadedFilter />
+      <span class="filter"><DownloadedFilter /></span>
     {/snippet}
-  </PaneHeader>
+  </PageHeader>
   {#if error}
     <div class="pad"><Notice tone="error">{error}</Notice></div>
   {:else if !liked}
@@ -93,9 +94,13 @@
       </ShelfSection>
     {/if}
     {#if songs.length}
-      <ShelfSection title="Songs">
-        <div class="songs"><SongList {songs} numbers="cover" label="Liked songs" onliked={changed} /></div>
-      </ShelfSection>
+      {#if shelves}
+        <ShelfSection title="Songs">
+          <div class="songs"><SongList {songs} numbers="cover" sortable label="Liked songs" onliked={changed} /></div>
+        </ShelfSection>
+      {:else}
+        <div class="songs"><SongList {songs} numbers="cover" sortable label="Liked songs" onliked={changed} /></div>
+      {/if}
     {/if}
   {/if}
 </div>
@@ -103,6 +108,8 @@
 <style>
   .view { height: 100%; container-type: inline-size; display: flex; flex-direction: column; gap: var(--space-7); padding-bottom: var(--space-8); }
   .view > :global(*) { flex: none; }
+  .view > :global(.page-header) { margin-bottom: calc(-1 * var(--space-5)); }
   .pad { padding: 0 var(--content-pad, var(--space-7)); }
-  .songs { padding: 0 calc(var(--content-pad, var(--space-7)) - var(--space-4)); }
+  .songs { padding: 0; }
+  .filter { margin-left: auto; display: inline-flex; }
 </style>

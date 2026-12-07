@@ -108,10 +108,14 @@
 
 <style>
   .top { display: flex; align-items: center; gap: var(--space-4); width: 100%; min-width: 0; }
-  /* With icons only in the sidebar, the buttons keep clear of the traffic lights. */
-  :global(html[data-titlebar='inset']) .compact { padding-left: var(--space-4); }
-  .history { display: flex; gap: var(--space-1); flex: none; }
-  .search { flex: 0 1 320px; min-width: 120px; }
+  /* Back and Forward sit over the sidebar, after the traffic lights (FrameWindow's --lights), so the search field
+     starts where the card does. With icons only in the sidebar they simply come first. */
+  .history {
+    display: flex; gap: var(--space-2); flex: none; box-sizing: border-box;
+    width: calc(var(--sidebar-width) - var(--space-4)); padding-left: var(--lights);
+  }
+  .compact .history { width: auto; }
+  .search { flex: 0 1 340px; min-width: 120px; }
   .grow { flex: 1; }
   .offline {
     display: inline-flex; align-items: center; gap: var(--space-2); height: 28px; padding: 0 var(--space-4);

@@ -1,43 +1,35 @@
 <!--
   The bar along the bottom of the main window, where playing lives. Left: the cover (opens Now Playing), the title
   (opens the album), the artist (opens the artist) and Like. Middle: the transport buttons with shuffle and repeat,
-  and the seek bar with times. Right: the lyrics and queue panel toggles and the volume (the "volume" setting,
-  which the player follows). When playback stopped because of a problem, the problem is said in full in place of
-  the seek bar (up to two lines); Play tries again. A song of unknown length shows "--:--" and can't be seeked.
+  and the seek bar with times. Right: the lyrics and queue panel toggles, the volume (the "volume" setting, which
+  the player follows; the slider is always shown) and Now Playing. It sits on the window's frame, with no line
+  above it. When playback stopped because of a problem, the problem is said in full in place of the seek bar (up
+  to two lines); Play tries again. A song of unknown length shows "--:--" and can't be seeked.
   Built from GoobKit's IconButton, Slider and tooltip: GoobKit's Transport has no horizontal bar layout, shuffle,
   repeat or volume yet (docs/feedback.md says what it would need to replace this).
 -->
 <script>
-  import { IconButton, Slider, formatTime, tooltip } from '@goobkit/ui'
-  import Play from '@lucide/svelte/icons/play'
-  import Pause from '@lucide/svelte/icons/pause'
-  import SkipBack from '@lucide/svelte/icons/skip-back'
-  import SkipForward from '@lucide/svelte/icons/skip-forward'
-  import Shuffle from '@lucide/svelte/icons/shuffle'
-  import Repeat from '@lucide/svelte/icons/repeat'
-  import Repeat1 from '@lucide/svelte/icons/repeat-1'
+  import { IconButton, Slider, tooltip } from '@goobkit/ui'
   import Volume2 from '@lucide/svelte/icons/volume-2'
   import Volume1 from '@lucide/svelte/icons/volume-1'
   import VolumeX from '@lucide/svelte/icons/volume-x'
   import MicVocal from '@lucide/svelte/icons/mic-vocal'
   import ListMusic from '@lucide/svelte/icons/list-music'
+  import Maximize2 from '@lucide/svelte/icons/maximize-2'
+  import Minimize2 from '@lucide/svelte/icons/minimize-2'
   import CircleAlert from '@lucide/svelte/icons/circle-alert'
   import Cover from './Cover.svelte'
   import LikeButton from './LikeButton.svelte'
-  import { music, clock, player, togglePanel } from '../lib/music.svelte.js'
+  import SeekBar from './SeekBar.svelte'
+  import TransportButtons from './TransportButtons.svelte'
+  import { music, togglePanel } from '../lib/music.svelte.js'
   import { settings, setSetting } from '../lib/settings.svelte.js'
   import { nav, navigate, openOverlay } from '../lib/nav.svelte.js'
 
   const np = $derived(music.np)
   const song = $derived(np.song)
-  const playing = $derived(np.playback === 'playing' || np.playback === 'buffering')
-  const duration = $derived(np.duration || song?.duration || 0)
   const problem = $derived(np.problem)
-
-  let scrubbing = $state(null)
-  const shown = $derived(scrubbing ?? clock.pos)
-
-  const repeatLabel = $derived({ off: 'Repeat', all: 'Repeat all', one: 'Repeat one' }[np.repeat] ?? 'Repeat')
+  const npOpen = $derived(nav.overlay === 'nowplaying')
 
   // Volume: shown at once, sent to Go at most every 80 ms while dragging, and once more when let go.
   let lastSent = 0
@@ -83,36 +75,11 @@
   </div>
 
   <div class="middle">
-    <div class="buttons">
-      <IconButton icon={Shuffle} label={np.shuffle ? 'Shuffle is on' : 'Shuffle'} pressed={np.shuffle} size="sm" onclick={() => player.setShuffle(!np.shuffle)} />
-      <IconButton icon={SkipBack} label="Previous" disabled={!song || !np.canPrevious} onclick={player.previous} />
-      <IconButton
-        icon={playing ? Pause : Play}
-        label={playing ? 'Pause' : 'Play'}
-        variant="round-accent"
-        disabled={!song}
-        onclick={player.toggle}
-      />
-      <IconButton icon={SkipForward} label="Next" disabled={!song || !np.canNext} onclick={player.next} />
-      <IconButton icon={np.repeat === 'one' ? Repeat1 : Repeat} label={repeatLabel} pressed={np.repeat !== 'off'} size="sm" onclick={player.cycleRepeat} />
-    </div>
+    <TransportButtons />
     {#if song && problem}
       <p class="problem" role="status"><CircleAlert size={13} strokeWidth={2.25} aria-hidden="true" /><span>{problem}</span></p>
     {:else}
-      <div class="seek">
-        <span class="time">{formatTime(song ? shown : 0)}</span>
-        <Slider
-          value={shown}
-          min={0}
-          max={duration || 1}
-          label="Position"
-          valueText={duration > 0 ? `${formatTime(shown)} of ${formatTime(duration)}` : 'Length unknown'}
-          disabled={!song || !duration}
-          oninput={(v) => (scrubbing = v)}
-          onchange={(v) => { scrubbing = null; player.seek(v) }}
-        />
-        <span class="time end">{!song ? '0:00' : duration > 0 ? formatTime(duration) : '--:--'}</span>
-      </div>
+      <SeekBar />
     {/if}
   </div>
 
@@ -132,45 +99,47 @@
         onchange={(v) => volume(v, true)}
       />
     </div>
+    <IconButton icon={npOpen ? Minimize2 : Maximize2} label={npOpen ? 'Close Now Playing' : 'Now Playing'} pressed={npOpen} size="sm" disabled={!song && !npOpen} onclick={() => openOverlay('nowplaying')} />
   </div>
 </footer>
 
 <style>
+  /* On the frame: no background or line of its own. */
   .bar {
-    flex: none; display: grid; grid-template-columns: minmax(140px, 1fr) minmax(260px, 460px) minmax(0, 1fr); align-items: center;
-    gap: var(--space-6); height: 80px; padding: 0 var(--space-6) 0 var(--space-5); border-top: 0.5px solid var(--separator); background: var(--bg);
+    flex: none; display: grid; grid-template-columns: minmax(140px, 1fr) minmax(280px, 520px) minmax(0, 1fr); align-items: center;
+    gap: var(--space-6); height: 84px; padding: var(--space-2) var(--space-6) var(--space-3) var(--space-6);
     position: relative; z-index: 30;
   }
   .now { display: flex; align-items: center; gap: var(--space-5); min-width: 0; }
-  .art { padding: 0; border: none; background: none; border-radius: var(--radius-sm); flex: none; }
+  .art { padding: 0; border: none; background: none; border-radius: var(--radius-md); flex: none; }
+  .art :global(.cover) { --r: var(--radius-md); }
   .art:hover :global(.cover) { filter: brightness(0.9); }
-  .text { min-width: 0; display: flex; flex-direction: column; align-items: flex-start; }
+  .text { min-width: 0; display: flex; flex-direction: column; align-items: flex-start; gap: 1px; }
   .title, .artist { max-width: 100%; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
   .link { border: none; background: none; padding: 0; text-align: left; border-radius: var(--radius-xs); }
   .link:hover { text-decoration: underline; }
-  .title { font-size: var(--text-md); font-weight: var(--weight-semibold); color: var(--text); }
-  .artist { font-size: var(--text-sm); color: var(--text-2); }
+  .title { font-size: var(--text-base); font-weight: var(--weight-semibold); color: var(--text); }
+  .artist { font-size: var(--text-md); color: var(--text-2); }
   .like { flex: none; }
   .idle { font-size: var(--text-md); color: var(--text-2); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
-  .middle { display: flex; flex-direction: column; align-items: stretch; gap: var(--space-1); min-width: 0; }
-  .buttons { display: flex; align-items: center; justify-content: center; gap: var(--space-4); }
-  .seek { display: grid; grid-template-columns: 40px 1fr 40px; align-items: center; gap: var(--space-4); }
-  .time { font-size: var(--text-xs); color: var(--text-2); font-variant-numeric: tabular-nums; text-align: right; }
-  .time.end { text-align: left; }
+  .middle { display: flex; flex-direction: column; align-items: stretch; gap: var(--space-2); min-width: 0; }
   /* The problem replaces the seek bar and is never cut: it wraps to a second line in narrow windows. */
   .problem {
     margin: 0; display: flex; align-items: flex-start; justify-content: center; gap: var(--space-3);
     font-size: var(--text-sm); line-height: var(--leading-tight); color: var(--text-2); text-align: left;
   }
   .problem :global(svg) { flex: none; margin-top: 1px; color: var(--danger-text); }
-  .end { display: flex; align-items: center; justify-content: flex-end; gap: var(--space-2); min-width: 0; }
-  .vol-slider { flex: 0 1 100px; min-width: 60px; margin-left: var(--space-2); }
-  /* Narrow windows: Like and the volume slider go (the volume keeps its button), so the song's name has room. */
-  @container main (max-width: 760px) {
-    .bar { grid-template-columns: minmax(0, 1fr) minmax(176px, 240px) auto; gap: var(--space-4); padding: 0 var(--space-4); }
-    .buttons { gap: var(--space-1); }
-    .seek { grid-template-columns: 30px 1fr 30px; gap: var(--space-3); }
+  .end { display: flex; align-items: center; justify-content: flex-end; gap: var(--space-3); min-width: 0; }
+  .vol-slider { flex: 0 1 110px; min-width: 56px; margin: 0 var(--space-3) 0 var(--space-1); }
+  .vol-slider :global(.gk-slider .thumb) { opacity: 1; transform: none; }
+  /* Narrow windows: Like goes and the volume slider shortens, so the song's name has room. */
+  @container frame (max-width: 980px) {
+    .bar { grid-template-columns: minmax(0, 1fr) minmax(176px, 240px) auto; gap: var(--space-4); padding: var(--space-2) var(--space-4) var(--space-3); }
+    .middle :global(.buttons) { gap: var(--space-1); }
+    .middle :global(.seek) { grid-template-columns: 30px 1fr 30px; gap: var(--space-3); }
     .now { gap: var(--space-4); }
-    .vol-slider, .like { display: none; }
+    .end { gap: var(--space-1); }
+    .vol-slider { flex-basis: 56px; margin: 0 var(--space-2); }
+    .like { display: none; }
   }
 </style>
