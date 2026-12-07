@@ -423,7 +423,6 @@ func (cc *coverCache) fetch(ctx context.Context, k string, get func(context.Cont
 
 type coverItem struct {
 	data []byte
-	mime string
 	used time.Time
 }
 
@@ -489,9 +488,7 @@ func coverMiddleware(c *core.Core, off *offline.Manager) application.Middleware 
 			// kept with a download: from disk (also with the server unreachable)
 			if off != nil && size <= 600 {
 				if data, ok := off.Cover(id); ok {
-					w.Header().Set("Content-Type", http.DetectContentType(data))
-					w.Header().Set("Cache-Control", "max-age=3600")
-					w.Write(data)
+					writeCover(w, data)
 					return
 				}
 			}
@@ -509,21 +506,45 @@ func coverMiddleware(c *core.Core, off *offline.Manager) application.Middleware 
 				defer sem.release()
 				cx, cancel := context.WithTimeout(bg, 20*time.Second) // the fetch itself
 				defer cancel()
-				data, mime, err := cl.Cover(cx, id, size)
+				data, _, err := cl.Cover(cx, id, size) // the declared type is not trusted (writeCover)
 				if subsonic.IsUnreachable(err) {
 					c.NetResult(err)
 				}
-				return coverItem{data: data, mime: mime, used: time.Now()}, err
+				return coverItem{data: data, used: time.Now()}, err
 			})
 			if err != nil {
 				http.NotFound(w, r)
 				return
 			}
-			w.Header().Set("Content-Type", it.mime)
-			w.Header().Set("Cache-Control", "max-age=3600")
-			w.Write(it.data)
+			writeCover(w, it.data)
 		})
 	}
+}
+
+// writeCover answers a cover request. Covers are served at the app's own origin, so the server's Content-Type is
+// not trusted: the bytes are sniffed and only raster image types are served as such; anything else (HTML, SVG,
+// script) goes out as application/octet-stream, which the web view won't render. nosniff and a sandboxing CSP
+// keep a mislabelled file from running as a page either way.
+func writeCover(w http.ResponseWriter, data []byte) {
+	h := w.Header()
+	h.Set("Content-Type", coverType(data))
+	h.Set("X-Content-Type-Options", "nosniff")
+	h.Set("Content-Security-Policy", "default-src 'none'; sandbox")
+	h.Set("Cache-Control", "max-age=3600")
+	w.Write(data)
+}
+
+// coverType is the sniffed type of a cover when it is one of the raster image types the web views show, and
+// application/octet-stream otherwise.
+func coverType(data []byte) string {
+	switch t := http.DetectContentType(data); t {
+	case "image/jpeg", "image/png", "image/gif", "image/webp", "image/bmp":
+		return t
+	}
+	if len(data) >= 12 && string(data[4:8]) == "ftyp" && (string(data[8:12]) == "avif" || string(data[8:12]) == "avis") {
+		return "image/avif"
+	}
+	return "application/octet-stream"
 }
 
 // lifo lets n holders in at a time; of those waiting, the one that came last goes first.
