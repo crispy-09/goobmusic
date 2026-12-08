@@ -36,7 +36,8 @@ GoobKit must sit next to this folder as ../GoobKit; if it is missing, the script
 
   macOS   ~/Applications/$APP_NAME.app (--system: /Applications/$APP_NAME.app),
           signed ad hoc, or with your own identity when $SIGN_VAR is set
-          (then through scripts/sign-macos.sh).
+          (then through scripts/sign-macos.sh): a team's, or a certificate you made yourself
+          (GoobBar's README, "No Apple developer account? Make your own signing certificate").
   Linux   the program in ~/.local/opt/goob/$BIN_NAME, a launcher in ~/.local/share/applications/,
           the icon in ~/.local/share/icons/hicolor/512x512/apps/.
 
@@ -362,8 +363,12 @@ SIGNED_WITH=""
 if [ "$OS" = Darwin ]; then
 	if [ -n "$SIGN_ID" ]; then
 		say "Signing with the identity in $SIGN_VAR..."
-		"$REPO/scripts/sign-macos.sh" "$BUILT_APP"
-		SIGNED_WITH=team
+		"$REPO/scripts/sign-macos.sh" "$BUILT_APP"   # says which trust mode it has
+		# team: a Team ID in the signature; cert: a certificate of your own without one
+		case $(codesign -dv "$BUILT_APP" 2>&1 | sed -n 's/^TeamIdentifier=//p') in
+		[A-Z0-9][A-Z0-9][A-Z0-9][A-Z0-9][A-Z0-9][A-Z0-9][A-Z0-9][A-Z0-9][A-Z0-9][A-Z0-9]) SIGNED_WITH=team ;;
+		*) SIGNED_WITH=cert ;;
+		esac
 	else
 		say "Signing ad hoc ($SIGN_VAR isn't set)..."
 		if [ "$NEEDS_MPV" = 1 ]; then
@@ -377,6 +382,7 @@ if [ "$OS" = Darwin ]; then
 		fi
 		adhoc_sign "$BUILT_APP"
 		SIGNED_WITH=adhoc
+		say "trust mode: ad hoc: nobody (trusts no other Goob app)"
 	fi
 	codesign --verify --strict "$BUILT_APP"
 fi
@@ -433,7 +439,7 @@ fi
 {
 	[ "$SYSTEM" = 1 ] && printf '%s\n' --system
 	[ -n "$PREFIX" ] && printf '%s\n' "--prefix=$PREFIX"
-	[ "$SIGNED_WITH" = team ] && printf '%s\n' "# signed with $SIGN_VAR"
+	{ [ "$SIGNED_WITH" = team ] || [ "$SIGNED_WITH" = cert ]; } && printf '%s\n' "# signed with $SIGN_VAR"
 	true
 } >"$OPTIONS_FILE"
 
@@ -441,15 +447,20 @@ fi
 say ""
 if [ "$OS" = Darwin ] && [ "$SIGNED_WITH" = adhoc ]; then
 	cat <<EOF
-This is an ad hoc signed build. Compared with a build signed with an Apple team identity:
+This is an ad hoc signed build. Compared with a build signed with an identity:
   - It can't be a media source: GoobBar and GoobLink won't see or control it. The media source's trust
-    check needs a Team ID in the signature (set $SIGN_VAR and run this again; see README.md).
+    check needs a certificate in the signature: an Apple team's, or one you made yourself (set $SIGN_VAR
+    and run this again; see README.md, and GoobBar's README, "No Apple developer account?").
   - Its identity changes with every build, so after each rebuild or update macOS may ask whether
     $APP_NAME may use its saved logins in the keychain. Choose Always Allow.
   - It keeps the suite theme in ~/Library/Application Support/Goob/config/, not in the Goob App Group
     shared by team-signed Goob apps, so its Appearance isn't shared with those.
   - It isn't notarised: it runs on this Mac, where it was built. Don't copy it to another Mac.
 EOF
+elif [ "$OS" = Darwin ] && [ "$SIGNED_WITH" = cert ]; then
+	say "Signed with your own certificate (no Apple team; a development signature, for this Mac only; not notarised)."
+	say "The Goob apps signed with this same certificate trust each other; sign them all with it. Its suite"
+	say "theme is in ~/Library/Application Support/Goob/config/, shared with those apps."
 elif [ "$OS" = Darwin ]; then
 	say "Signed with your identity (a development signature, for this Mac only; not notarised)."
 fi

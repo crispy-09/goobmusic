@@ -2,7 +2,8 @@
 // (all trust checks), sends requests and prints what comes back. GoobBar's GoobProbeConsumer only talks to
 // GoobKit's test source, hence this one.
 //
-// On macOS it must be signed with the Goob team's identity as a known consumer, with the App Group:
+// On macOS it must be signed as the source is (the Goob team's identity with the App Group, or the same
+// certificate of your own without a Team ID, then with no entitlements) as a known consumer:
 //
 //	go build -o /tmp/consumer ./tools/consumer
 //	codesign --force --options runtime --identifier dev.goob.bar --entitlements <goob.entitlements> -s "$ID" /tmp/consumer

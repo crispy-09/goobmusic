@@ -97,8 +97,11 @@ media source; `GOOB_CONFIG_DIR=<scratch folder>` keeps Appearance changes away f
 ## Signing (macOS)
 
 `scripts/sign-macos.sh` signs a `wails3 package` build with the identity in `GOOBMUSIC_SIGN_ID` and bundles
-libmpv. The Team ID is read from the identity at signing time and never written into the repo. A build without a
-Team ID (ad hoc) can't be a media source. Don't add identities, Team IDs or provisioning details to the repo.
+libmpv. The Team ID is read from the identity at signing time and never written into the repo. An identity
+without a Team ID (a certificate the user made, GoobBar's README "No Apple developer account?") gives
+own-certificate mode: no App Group, library validation off, and only Goob apps signed with that same certificate
+trust it. An ad hoc build can't be a media source. Don't add identities, Team IDs or provisioning details to the
+repo.
 
 ## Documents and reporting
 

@@ -28,7 +28,8 @@ dependencies (report those upstream), and in GoobKit (report at https://github.c
 
 GoobMusic trusts the music server you sign in to with the files and data it sends, but checks what it keeps:
 downloads must look like audio of the expected kind and size before they are kept. On macOS the media source
-accepts only programs signed by the same Apple team, with an allowed identifier; an ad hoc signed build trusts
-nobody and doesn't serve. **On Linux (and Windows), any program running as the same user can control playback
+accepts only programs signed by the same Apple team (or, for a build signed with a certificate of your own that has
+no Team ID, with that same certificate), with an allowed identifier; an ad hoc signed build trusts nobody and
+doesn't serve. **On Linux (and Windows), any program running as the same user can control playback
 and read what is playing** through the media source's socket and, on Linux, MPRIS: there is no code signature to
 check there. A server given as `http://` sends the login token unencrypted; the app marks such servers.
